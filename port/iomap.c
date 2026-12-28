@@ -9,6 +9,7 @@
 
 #include <linux/bug.h>
 #include <linux/iomap.h>
+#include <linux/minmax.h>
 
 /* Tell XFS what became of the map, and move on. */
 static int

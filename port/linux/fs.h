@@ -37,7 +37,7 @@
 #include <linux/uidgid.h>
 #include <linux/uio.h>
 #include <linux/uuid.h>
-#include <linux/wait_bit.h>
+#include <linux/wait.h>
 #include <linux/xarray.h>
 #include <linux/xattr.h>
 #include <asm/page.h>
@@ -54,6 +54,7 @@ struct fs_parameter_spec;
 struct fserror_event;
 struct inode;
 struct iomap;
+struct kstatfs;
 struct module;
 struct posix_acl;
 struct seq_file;
@@ -126,6 +127,13 @@ struct address_space {
 #define FS_XFLAG_COWEXTSIZE	0x00010000
 #define FS_XFLAG_CASEFOLD	0x00040000
 #define FS_XFLAG_HASATTR	0x80000000
+
+/* A range to discard, in bytes. */
+struct fstrim_range {
+	u64	 start;
+	u64	 len;
+	u64	 minlen;
+};
 
 /*
  * i_state.  I_DIRTY_* are never set: the system knows what it has cached, and
@@ -540,15 +548,39 @@ void	 iput(struct inode *);
  * or hold i_lock.
  */
 #define inode_state_read_once(ip)	READ_ONCE((ip)->i_state)
-#define inode_state_set_raw(ip, f)					\
-	WRITE_ONCE((ip)->i_state, (ip)->i_state | (f))
-#define inode_state_clear_raw(ip, f)					\
-	WRITE_ONCE((ip)->i_state, (ip)->i_state & ~(f))
-#define inode_state_assign_raw(ip, f)	WRITE_ONCE((ip)->i_state, (f))
-#define inode_state_set(ip, f)						\
-	(lockdep_assert_held(&(ip)->i_lock), inode_state_set_raw(ip, f))
-#define inode_state_clear(ip, f)					\
-	(lockdep_assert_held(&(ip)->i_lock), inode_state_clear_raw(ip, f))
+
+static inline void
+inode_state_assign_raw(struct inode *ip, unsigned int flags)
+{
+	WRITE_ONCE(ip->i_state, flags);
+}
+
+static inline void
+inode_state_set_raw(struct inode *ip, unsigned int flags)
+{
+	inode_state_assign_raw(ip, ip->i_state | flags);
+}
+
+static inline void
+inode_state_clear_raw(struct inode *ip, unsigned int flags)
+{
+	inode_state_assign_raw(ip, ip->i_state & ~flags);
+}
+
+static inline void
+inode_state_set(struct inode *ip, unsigned int flags)
+{
+	lockdep_assert_held(&ip->i_lock);
+	inode_state_set_raw(ip, flags);
+}
+
+static inline void
+inode_state_clear(struct inode *ip, unsigned int flags)
+{
+	lockdep_assert_held(&ip->i_lock);
+	inode_state_clear_raw(ip, flags);
+}
+
 #define d_mark_dontcache(ip)		xport_d_mark_dontcache(ip)
 void	 xport_d_mark_dontcache(struct inode *);
 

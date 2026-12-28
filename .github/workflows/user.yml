@@ -1,0 +1,51 @@
+# Build XFS as a program and have it read images the kernel of the runner made.
+name: user
+
+on:
+  push:
+    paths:
+      - 'xfs/**'
+      - 'port/**'
+      - 'os/user/**'
+      - 'Makefile'
+      - '.github/workflows/user.yml'
+      - '!**.md'
+  workflow_dispatch:
+
+concurrency:
+  group: user-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, with the sanitizers and the assertions of XFS
+        run: |
+          make -s -j"$(nproc)" -k OBJ=obj
+          make -s -j"$(nproc)" -k OBJ=obj-san SANITIZE=address,undefined XFS_DEBUG=1
+      - name: Get XFS for the kernel
+        run: |
+          uname -r
+          sudo apt-get -q update
+          sudo apt-get -qy install xfsprogs attr
+          sudo modprobe xfs ||
+              sudo apt-get -qy install "linux-modules-extra-$(uname -r)"
+          sudo modprobe xfs
+          mkfs.xfs -V
+      - name: Make images
+        run: sudo sh os/user/tests/images.sh img
+      - name: Compare
+        run: |
+          sudo chown -R "$(id -u)" img
+          sh os/user/tests/compare.sh obj/xfsread img/*.img
+          sh os/user/tests/compare.sh obj-san/xfsread img/*.img
+      - name: Damaged images
+        run: |
+          python3 os/user/tests/corrupt.py obj-san/xfsread img/small.img 150
+          python3 os/user/tests/corrupt.py obj/xfsread img/small.img 1500 1000

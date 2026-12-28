@@ -10,9 +10,9 @@
 
 #include <linux/fs.h>
 #include <linux/iversion.h>
+#include <linux/minmax.h>
 #include <linux/mm.h>
 #include <linux/pagemap.h>
-#include <linux/wait_bit.h>
 
 #include "xport.h"
 
@@ -443,6 +443,12 @@ fill_mg_cmtime(struct kstat *st, u32 mask, struct inode *ip)
 /*
  * The change counter.  See linux/iversion.h.
  */
+static u64
+version_cmpxchg(struct inode *ip, u64 old, u64 new)
+{
+	return cmpxchg(&ip->i_version.counter, (int64_t)old, (int64_t)new);
+}
+
 u64
 inode_query_iversion(struct inode *ip)
 {
@@ -450,8 +456,7 @@ inode_query_iversion(struct inode *ip)
 	u64 old;
 
 	while ((v & XPORT_IVERSION_SEEN) == 0) {
-		old = atomic64_cmpxchg(&ip->i_version, v,
-		    v | XPORT_IVERSION_SEEN);
+		old = version_cmpxchg(ip, v, v | XPORT_IVERSION_SEEN);
 		if (old == v)
 			break;
 		v = old;
@@ -468,8 +473,7 @@ inode_maybe_inc_iversion(struct inode *ip, bool force)
 	smp_mb();
 	v = atomic64_read(&ip->i_version);
 	while (force || (v & XPORT_IVERSION_SEEN) != 0) {
-		old = atomic64_cmpxchg(&ip->i_version, v,
-		    ((v >> 1) + 1) << 1);
+		old = version_cmpxchg(ip, v, ((v >> 1) + 1) << 1);
 		if (old == v)
 			return true;
 		v = old;

@@ -608,7 +608,7 @@ main(int argc, char **argv)
 	if (!run(sb, argc - 1, argv + 1))
 		usage();
 	xport_unmount(sb);
-	check("stop", xport_fini());
+	xport_fini();
 	os_user_bdev_close(args.bdev);
 	free(seen);
 	free(chunk);

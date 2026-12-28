@@ -23,7 +23,7 @@
  * Start and stop XFS.  Once each, with no mount before or after.
  */
 int	 xport_init(void);
-int	 xport_fini(void);
+void	 xport_fini(void);
 
 /*
  * Mount.  The device is open, exclusively, and stays so until xport_unmount
