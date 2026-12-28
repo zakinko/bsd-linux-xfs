@@ -32,3 +32,8 @@ XFS_CORE_SRCS= \
 	xfs_pwork.c xfs_refcount_item.c xfs_reflink.c xfs_rmap_item.c \
 	xfs_stats.c xfs_super.c xfs_symlink.c xfs_sysfs.c xfs_trans.c \
 	xfs_trans_ail.c xfs_trans_buf.c xfs_xattr.c
+
+# The file system side of port/; data.mk and sync.mk have the rest.  Both
+# xfs_glue.c and the files of xfs/ need xfs/ and xfs/libxfs to include from.
+PORT_FS_SRCS= \
+	bio.c file.c iomap.c kobject.c super.c vfs.c xfs_glue.c

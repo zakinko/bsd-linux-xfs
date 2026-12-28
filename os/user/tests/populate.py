@@ -153,12 +153,13 @@ def attributes():
     for i in range(20):
         os.setxattr("leaf", "user.name%d" % i, rnd.randbytes(100))
 
+    # All the names together must fit in what listxattr can return, 64k.
     put("node")
-    for i in range(many(1500)):
-        os.setxattr("node", "user.%s%d" % ("n" * (i % 200), i),
+    for i in range(many(600)):
+        os.setxattr("node", "user.%s%d" % ("n" * (i % 100), i),
                     rnd.randbytes(i % 250))
-    for i in range(0, many(1500), 9):
-        os.removexattr("node", "user.%s%d" % ("n" * (i % 200), i))
+    for i in range(0, many(600), 9):
+        os.removexattr("node", "user.%s%d" % ("n" * (i % 100), i))
 
     put("remote")
     for n in (3000, 10000, 65536):

@@ -20,18 +20,22 @@ Q?=		@
 # It also has int64_t as long long everywhere.  Where it is long, which is as
 # large, every format that prints one would be complained about.
 WARN=		-Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare
+NO_FORMAT?=	-Wno-format
 WARN_XFS=	$(WARN) -Wno-pointer-sign -Wno-type-limits \
 		-Wno-address-of-packed-member -Wno-unused-but-set-variable \
-		-Wno-missing-field-initializers -Wno-format -Wno-format-security
+		-Wno-missing-field-initializers $(NO_FORMAT) \
+		-Wno-format-security
 
-CPPFLAGS+=	-I port -I os/user -include port/config.h
+CPPFLAGS+=	-I port -I os/user -include port/config.h \
+		-D_FILE_OFFSET_BITS=64
 CPPFLAGS_XFS=	-I xfs -I xfs/libxfs
 CFLAGS+=	-std=gnu11 $(OPT) -fno-strict-aliasing \
 		-fno-delete-null-pointer-checks -fwrapv -MMD -MP
 LDLIBS+=	-lpthread
 
 ifdef SANITIZE
-CFLAGS+=	-fsanitize=$(SANITIZE) -fno-omit-frame-pointer
+CFLAGS+=	-fsanitize=$(SANITIZE) -fno-sanitize-recover=all \
+		-fno-omit-frame-pointer
 LDFLAGS+=	-fsanitize=$(SANITIZE)
 endif
 ifdef XFS_DEBUG
@@ -58,6 +62,12 @@ $(OBJ)/xfs/%.o: xfs/%.c
 	@mkdir -p $(@D)
 	@echo "  CC $<"
 	$(Q)$(CC) $(CPPFLAGS) $(CPPFLAGS_XFS) $(CFLAGS) $(WARN_XFS) -c -o $@ $<
+
+ifdef SANITIZE
+# It takes the address of a 32 bit pointer for one of a union with a 64 bit
+# one, and then looks at the 32 bits only.
+$(OBJ)/xfs/libxfs/xfs_btree.o: CFLAGS+= -fno-sanitize=alignment
+endif
 
 # The glue knows what is inside an XFS inode.
 $(OBJ)/port/xfs_glue.o: CPPFLAGS+= $(CPPFLAGS_XFS)
