@@ -40,6 +40,13 @@ glue_readdir(struct inode *dir, struct dir_context *ctx)
 	    min_t(loff_t, READDIR_BUFSIZE, dp->i_disk_size));
 }
 
+/* The work of ip->i_ioend_work, which only the files left out would start. */
+void
+xfs_end_io(struct work_struct *work)
+{
+	os_panic("xfs_end_io");
+}
+
 const struct file_operations xfs_file_operations;
 const struct file_operations xfs_dir_file_operations = {
 	.readdir	= glue_readdir

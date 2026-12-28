@@ -15,6 +15,7 @@
 #include <linux/blkdev.h>
 #include <linux/completion.h>
 #include <linux/kernel.h>
+#include <linux/printk.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
 
@@ -383,6 +384,12 @@ __blkdev_issue_discard(struct block_device *bdev, sector_t sector,
 		}
 		*biop = bio;
 	}
+}
+
+const char *
+xport_bdev_name(const struct block_device *bdev)
+{
+	return os_bdev_name(bdev->bd_os);
 }
 
 int
