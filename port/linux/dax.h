@@ -1,0 +1,17 @@
+/* SPDX-License-Identifier: BSD-2-Clause */
+/*
+ * Copyright (c) 2026 Showta Ishizaki <zakinko@snowrabbit.org>
+ */
+
+#ifndef _PORT_LINUX_DAX_H_
+#define _PORT_LINUX_DAX_H_
+
+/* Memory that is storage is not supported; there is never a dax device. */
+
+struct dax_device;
+struct dax_holder_operations;
+
+#define fs_dax_get_by_bdev(bdev, off, holder, ops)	((void)(ops), (struct dax_device *)NULL)
+#define fs_put_dax(dax, holder)				((void)(dax))
+
+#endif /* _PORT_LINUX_DAX_H_ */
