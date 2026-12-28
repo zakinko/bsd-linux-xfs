@@ -14,6 +14,7 @@
  */
 
 #include <linux/atomic.h>
+#include <linux/bitops.h>
 #include <linux/bug.h>
 #include <linux/compiler.h>
 #include <linux/completion.h>
@@ -33,6 +34,7 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/stat.h>
+#include <linux/string.h>
 #include <linux/time64.h>
 #include <linux/uidgid.h>
 #include <linux/uio.h>
@@ -54,9 +56,12 @@ struct fs_parameter_spec;
 struct fserror_event;
 struct inode;
 struct iomap;
+struct iov_iter;
+struct kiocb;
 struct kstatfs;
 struct module;
 struct posix_acl;
+struct qc_dqblk;
 struct seq_file;
 struct shrink_control;
 struct super_block;
@@ -657,8 +662,8 @@ int	 generic_remap_file_range_prep(struct file *, loff_t, struct file *,
 #define i_gid_read(ip)		((ip)->i_gid.val)
 #define i_uid_write(ip, u)	((void)((ip)->i_uid.val = (u)))
 #define i_gid_write(ip, g)	((void)((ip)->i_gid.val = (g)))
-#define mapped_fsuid(m, ns)	KUIDT_INIT(os_cred_uid())
-#define mapped_fsgid(m, ns)	KGIDT_INIT(os_cred_gid())
+#define mapped_fsuid(m, ns)	((void)(ns), KUIDT_INIT(os_cred_uid()))
+#define mapped_fsgid(m, ns)	((void)(ns), KGIDT_INIT(os_cred_gid()))
 #define inode_fsuid_set(ip, m)	((void)((ip)->i_uid = mapped_fsuid(m, NULL)))
 
 static inline vfsuid_t

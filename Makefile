@@ -16,10 +16,13 @@ CC?=		cc
 OPT?=		-O2 -g
 Q?=		@
 
-# xfs/ is written with these in mind; port/ and os/ do without the last two.
+# Linux compiles xfs/ without some of the warnings of -Wextra, and so do we.
+# It also has int64_t as long long everywhere.  Where it is long, which is as
+# large, every format that prints one would be complained about.
 WARN=		-Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare
-WARN_XFS=	$(WARN) -Wno-unused-but-set-variable \
-		-Wno-missing-field-initializers -Wno-override-init
+WARN_XFS=	$(WARN) -Wno-pointer-sign -Wno-type-limits \
+		-Wno-address-of-packed-member -Wno-unused-but-set-variable \
+		-Wno-missing-field-initializers -Wno-format -Wno-format-security
 
 CPPFLAGS+=	-I port -I os/user -include port/config.h
 CPPFLAGS_XFS=	-I xfs -I xfs/libxfs

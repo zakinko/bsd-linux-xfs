@@ -18,6 +18,9 @@ struct timespec64 {
 	long		tv_nsec;
 };
 
+#ifndef MSEC_PER_SEC
+#define MSEC_PER_SEC	1000L
+#endif
 #ifndef NSEC_PER_SEC
 #define NSEC_PER_SEC	1000000000L
 #endif
