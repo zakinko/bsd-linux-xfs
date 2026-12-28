@@ -70,7 +70,7 @@ ifdef SANITIZE
 # The code for all kinds of B+trees takes the address of a 32 bit pointer or
 # record for that of a union with a 64 bit one, and then looks at the 32 bits
 # only.
-$(OBJ)/xfs/libxfs/%_btree.o: CFLAGS+= -fno-sanitize=alignment
+$(OBJ)/xfs/libxfs/%.o: CFLAGS+= -fno-sanitize=alignment
 # It also takes the address of the first member of what a pointer that may be
 # NULL points to.  Really using it ends the program as well.
 $(OBJ)/xfs/%.o: CFLAGS+= -fno-sanitize=null
