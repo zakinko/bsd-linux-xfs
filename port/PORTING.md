@@ -7,6 +7,11 @@ XFS calls, with the meaning XFS relies on, on top of `port/os.h` and
 it has to supply what those two files list, and the glue to its own VFS and
 page cache.
 
+An operating system supplies what is in `os.h`, `os_block.h` and `os_vfs.h`,
+and calls XFS through `xport.h` only. `FILES.md` lists which files of XFS are
+compiled and why the others are not. `os/user/xfsread.c` is the smallest
+complete example.
+
 Rules, checked by `ci/check-port.sh`:
 
 - Nothing in `xfs/` or `port/` tests for an operating system or includes one of
