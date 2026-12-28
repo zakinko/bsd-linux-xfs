@@ -29,10 +29,14 @@ jobs:
         run: |
           make -s -j"$(nproc)" -k OBJ=obj
           make -s -j"$(nproc)" -k OBJ=obj-san SANITIZE=address,undefined XFS_DEBUG=1
+      - name: Build for 32 bits, where the formats of XFS can be checked
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -qy install gcc-multilib
+          make -s -j"$(nproc)" -k OBJ=obj-32 CC='gcc -m32' NO_FORMAT=
       - name: Get XFS for the kernel
         run: |
           uname -r
-          sudo apt-get -q update
           sudo apt-get -qy install xfsprogs attr
           sudo modprobe xfs ||
               sudo apt-get -qy install "linux-modules-extra-$(uname -r)"
@@ -44,6 +48,7 @@ jobs:
         run: |
           sudo chown -R "$(id -u)" img
           sh os/user/tests/compare.sh obj/xfsread img/*.img
+          sh os/user/tests/compare.sh obj-32/xfsread img/*.img
           sh os/user/tests/compare.sh obj-san/xfsread img/*.img
       - name: Damaged images
         run: |

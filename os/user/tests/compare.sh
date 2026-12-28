@@ -18,7 +18,9 @@ fail() {
 }
 
 for img in "$@"; do
-	"$xfsread" "$img" sum > "$img.raw" || fail "$img: exit status $?"
+	log=
+	[ -f "$img.log" ] && log="-l $img.log"
+	"$xfsread" $log "$img" sum > "$img.raw" || fail "$img: exit status $?"
 	LC_ALL=C sort "$img.raw" > "$img.sum"
 	if cmp -s "$img.manifest" "$img.sum"; then
 		echo "$img: $(wc -l < "$img.sum") lines, all the same"
@@ -28,10 +30,12 @@ for img in "$@"; do
 	fi
 	rm -f "$img.raw"
 
-	line=$("$xfsread" "$img" stat /files/one 2>/dev/null)
+	line=$("$xfsread" $log "$img" stat /files/one 2>/dev/null)
 	grep -qxF "$line" "$img.manifest" || fail "$img: no /files/one"
-	[ "$("$xfsread" "$img" cat /files/one 2>/dev/null)" = x ] ||
+	[ "$("$xfsread" $log "$img" cat /files/one 2>/dev/null)" = x ] ||
 	    fail "$img: /files/one"
+
+	[ -z "$log" ] || continue
 
 	# It cannot replay a log, and must say so and not guess.
 	"$xfsread" "$img.dirty" sum > "$img.out" 2>&1

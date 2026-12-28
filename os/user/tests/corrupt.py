@@ -119,7 +119,21 @@ def one_round(rnd, f, found, fix):
     return undo
 
 
-def survives(xfsread, img, args, desc):
+def outcome(r):
+    """What the damage came to, to see that the rounds are worth something."""
+    if r.returncode == 0:
+        return "not noticed"
+    err = r.stderr.decode(errors="replace")
+    if "xfsread: mount:" in err:
+        return "not mounted"
+    if "CRC error" in err:
+        return "bad checksum"
+    if "etadata corruption" in err or "Internal error" in err:
+        return "found by a check"
+    return "other error"
+
+
+def survives(xfsread, img, args, desc, tally):
     try:
         r = subprocess.run([xfsread, "-m", "0x20000000"] + args,
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -128,6 +142,8 @@ def survives(xfsread, img, args, desc):
         print("%s: no end" % desc)
         return False
     if r.returncode in (0, 1):
+        what = outcome(r)
+        tally[what] = tally.get(what, 0) + 1
         return True
     print("%s: status %d" % (desc, r.returncode))
     print(r.stderr[-6000:].decode(errors="replace"))
@@ -142,16 +158,20 @@ def main():
                                .decode(), len(v))
                     for k, v in sorted(found.items())))
     bad = 0
+    tally = {}
     with open(img, "r+b") as f:
         for i in range(seed, seed + rounds):
             rnd = random.Random(i)
             undo = one_round(rnd, f, found, i % 2 == 0)
-            if not survives(xfsread, img, ["-n", img, "sum"], "seed %d" % i):
+            if not survives(xfsread, img, ["-n", img, "sum"],
+                            "seed %d" % i, tally):
                 bad += 1
             for off, old in reversed(undo):
                 f.seek(off)
                 f.write(old)
             f.flush()
+    for what, n in sorted(tally.items()):
+        print("%5d %s" % (n, what))
     print("%d of %d rounds failed" % (bad, rounds))
     sys.exit(bad != 0)
 

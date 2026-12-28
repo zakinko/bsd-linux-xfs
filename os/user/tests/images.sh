@@ -28,6 +28,7 @@ image inode2k -i size=2048
 image dir64k -n size=65536
 image ci -n version=ci
 image new -m metadir=1 -n parent=1 -i exchange=1
+LOG=1 image extlog
 SIZE=4G image ags -d agcount=24
 
 # Something small, to be damaged many times.
