@@ -28,8 +28,9 @@ of `port/xport.h` and `port/os_vfs.h`.
   for its buffers; we have pool caches of our own for that.
 * `dk_discard()` (`dev/dksubr.c`) puts a block number in units of the sector
   into `b_blkno`, where `dk_translate()` expects DEV_BSIZE and divides once
-  more.  On a disk with 4 KB sectors a discard would hit an eighth of the
-  offset.  `os_block.c` refuses discards on such disks.
+  more.  On a disk with 4 KB sectors a discard hits an eighth of the offset:
+  `ci/guest-rc` asks for 9 MB from 8 MB on, and loses 1 MB to 10 MB, on 11.1
+  and on -current.  `os_block.c` refuses discards on such disks.
 * A kernel thread has 12 KB of stack on amd64 (`arch/amd64/include/param.h`;
   Linux has 16 KB).  Below it is a page that is not mapped, so running out of
   it is a page fault and not silent.  KSTACK_CHECK_MAGIC writes to that page;
@@ -254,6 +255,11 @@ vnode layer calls it, and `xport_*()`, through the plain types of `nb_xfs.h`.
 * Unmount: `vflush()`, which detaches all inodes, then `xport_unmount()`, then
   `os_bdev_close()`.
 * The page daemon only frees clean pages, and nothing here ever dirties one.
+
+To use it, `modload ./xfs.kmod` and `mount_xfs -o ro /dev/sd0d /mnt`; options
+that mount(8) does not know go to XFS.  `ci/mount.sh` compares the contents of
+the images of `os/user/tests` with what Linux listed, by read(2), by mmap(2)
+and by file handles, and then tries damaged ones.
 
 ## 8. port/os_vfs.h: can NetBSD do it?
 
