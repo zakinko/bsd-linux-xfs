@@ -8,7 +8,7 @@
 #
 # usage: image.sh image [mkfs.xfs options]
 #
-# With SMALL set there is less of everything.
+# With SMALL set there is less of everything.  SIZE is the size of the image.
 #
 # Leaves image, image.manifest, and image.dirty: a copy with a log that has to
 # be replayed.
@@ -22,14 +22,16 @@ mnt=$(mktemp -d)
 trap 'umount "$mnt" 2>/dev/null || :; rmdir "$mnt"' EXIT
 
 rm -f "$img"
-truncate -s 1G "$img"
+truncate -s "${SIZE:-1G}" "$img"
 mkfs.xfs -q "$@" "$img"
 mount -o loop,noatime "$img" "$mnt"
 python3 "$here/populate.py" "$mnt"
 umount "$mnt"
 
 mount -o loop,ro "$img" "$mnt"
-python3 "$here/manifest.py" "$mnt" | LC_ALL=C sort > "$img.manifest"
+python3 "$here/manifest.py" "$mnt" > "$img.raw"
+LC_ALL=C sort "$img.raw" > "$img.manifest"
+rm "$img.raw"
 umount "$mnt"
 
 cp --sparse=always "$img" "$img.dirty"
