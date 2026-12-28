@@ -25,8 +25,11 @@ static specificdata_key_t nb_tls_key;
 static void
 nb_tls_free(void *p)
 {
+	struct os_tls *tls = p;
 
-	kmem_free(p, sizeof(struct os_tls));
+	if (tls->wait != NULL)
+		xport_thread_exit(tls);
+	kmem_free(tls, sizeof(*tls));
 }
 
 /*
@@ -121,12 +124,57 @@ os_thread_is_reclaim(void)
 	return curlwp == uvm.pagedaemon_lwp || nb_reclaim_self();
 }
 
+/*
+ * These also end every cv_wait_sig: another thread has called exit(2), or
+ * dumps core.
+ */
+static bool
+nb_must_exit(void)
+{
+
+	return (curlwp->l_flag & (LW_WEXIT | LW_WCORE)) != 0;
+}
+
 bool
 os_signal_pending(void)
 {
 
+	if (nb_must_exit())
+		return true;
 	return (curlwp->l_flag & LW_PENDSIG) != 0 &&
 	    sigispending(curlwp, 0) != 0;
+}
+
+static bool
+nb_signal_stops(int signo)
+{
+
+	return signo == SIGSTOP || signo == SIGTSTP || signo == SIGTTIN ||
+	    signo == SIGTTOU || signo == SIGCONT;
+}
+
+/*
+ * sigispending leaves out what is blocked or ignored, also by default.  What
+ * is left ends the process unless there is a handler.  As with sigispending
+ * itself, a stale answer does no harm, so nothing is locked.
+ */
+bool
+os_signal_fatal(void)
+{
+	const struct proc *p = curproc;
+	int signo;
+
+	if (nb_must_exit())
+		return true;
+	if ((curlwp->l_flag & LW_PENDSIG) == 0)
+		return false;
+	for (signo = 1; signo < NSIG; signo++) {
+		if (!nb_signal_stops(signo) &&
+		    !sigismember(&p->p_sigctx.ps_sigcatch, signo) &&
+		    sigispending(curlwp, signo) != 0)
+			return true;
+	}
+	return false;
 }
 
 void
