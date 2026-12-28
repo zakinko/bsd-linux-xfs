@@ -80,10 +80,18 @@ void	 xport_inode_close_write(struct inode *);
 bool	 xport_inode_dontcache(const struct inode *);
 
 /*
- * Look up one name, neither "." nor "..", and get a reference to the file.
+ * Look up one name, but not ".", and get a reference to the file.
  */
 int	 xport_lookup(struct inode *dir, const char *name, size_t len,
 	    struct inode **);
+
+/*
+ * Get a reference to a file by its number.  The number may come from anywhere,
+ * a file server's client for one; the answer is ESTALE if no file has it, or
+ * one that XFS keeps to itself.  The caller compares i_generation if it knows
+ * what that should be.
+ */
+int	 xport_iget(struct super_block *, u64 ino, struct inode **);
 
 /*
  * Read names from ctx->pos on, which is 0 at first.  See struct dir_context
