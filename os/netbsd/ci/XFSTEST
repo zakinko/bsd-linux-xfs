@@ -4,6 +4,7 @@ include "arch/amd64/conf/GENERIC"
 options 	DIAGNOSTIC
 options 	DEBUG
 options 	LOCKDEBUG
+options 	KSTACK_CHECK_MAGIC
 
 # QEMU's -kernel does not load the symbols, which modules are linked with.
 makeoptions 	COPY_SYMTAB=1

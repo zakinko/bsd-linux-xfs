@@ -18,3 +18,14 @@ cd "$here/../module"
 # nbmake-amd64 forgets MAKEOBJDIR, so the objects are here.
 cp xfs.kmod "$out/"
 ls -l "$out/xfs.kmod"
+
+# The programs for the guest, against the headers and libraries of SYSROOT.
+if [ -n "${SYSROOT:-}" ]; then
+	cc="$dir/tools/bin/x86_64--netbsd-gcc --sysroot=$SYSROOT -static -O2"
+	cc="$cc -Wall -Wextra -Werror"
+	$cc -I "$here/.." -o "$out/mount_xfs" "$here/../mount_xfs/mount_xfs.c" \
+	    -lutil
+	for p in manifest patchdev; do
+		$cc -o "$out/$p" "$here/tools/$p.c"
+	done
+fi

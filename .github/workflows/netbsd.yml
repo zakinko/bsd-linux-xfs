@@ -17,8 +17,37 @@ concurrency:
   group: netbsd-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # ways to damage an image
+  ROUNDS: 300
+
 jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get XFS for the kernel
+        run: |
+          uname -r
+          sudo apt-get -q update && sudo apt-get -qy install xfsprogs attr acl zstd
+          sudo modprobe xfs ||
+              sudo apt-get -qy install "linux-modules-extra-$(uname -r)"
+          sudo modprobe xfs
+      - name: Make images
+        run: |
+          sudo sh os/netbsd/ci/images.sh "$HOME/img" "$ROUNDS"
+          sudo tar -C "$HOME" -cSf - img | zstd -T0 -q > img.tar.zst
+          ls -l img.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: images
+          path: img.tar.zst
+          compression-level: 0
+          retention-days: 2
+
   module:
+    needs: images
     strategy:
       fail-fast: false
       matrix:
@@ -28,7 +57,7 @@ jobs:
           - branch: trunk
             sets: https://nycdn.netbsd.org/pub/NetBSD-daily/HEAD/latest/amd64/binary/sets
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       # The tools and the kernel change with the calendar and with their
@@ -50,24 +79,45 @@ jobs:
         with:
           path: ~/nb
           key: ${{ steps.nb.outputs.cache-primary-key }}
+      - name: Sets
+        run: |
+          mkdir sets sysroot
+          for s in base comp etc rescue; do
+            curl --retry 5 --retry-all-errors -sSfL -o sets/$s.tar.xz ${{ matrix.sets }}/$s.tar.xz
+          done
+          for s in base comp; do
+            tar -xJf sets/$s.tar.xz -C sysroot ./lib ./usr/include ./usr/lib || true
+          done
+          ls sysroot/usr/lib/libutil.a sysroot/usr/include/mntopts.h
       - name: Module
-        run: sh os/netbsd/ci/module.sh "$HOME/nb" "$HOME/out"
+        run: SYSROOT=$PWD/sysroot sh os/netbsd/ci/module.sh "$HOME/nb" "$HOME/out"
       - name: Self-test
         run: |
           sudo apt-get -q update && sudo apt-get -qy install qemu-system-x86 e2fsprogs xfsprogs
           sudo modprobe xfs ||
               sudo apt-get -qy install "linux-modules-extra-$(uname -r)"
           sudo chmod 666 /dev/kvm
-          mkdir sets
-          for s in base etc rescue; do
-            curl --retry 5 --retry-all-errors -sSfL -o sets/$s.tar.xz ${{ matrix.sets }}/$s.tar.xz
-          done
-          sh os/netbsd/ci/run.sh "$HOME/nb/netbsd" "$HOME/out/xfs.kmod" sets
+          mkdir -p self
+          cd self
+          sh ../os/netbsd/ci/run.sh "$HOME/nb/netbsd" "$HOME/out/xfs.kmod" ../sets
+      - uses: actions/download-artifact@v4
+        if: always()
+        with:
+          name: images
+      - name: Mount
+        if: always()
+        run: |
+          mkdir mnt
+          sudo tar --zstd -C mnt -xSf img.tar.zst
+          cd mnt
+          sudo chown -R "$(id -u)" img
+          sh ../os/netbsd/ci/mount.sh "$HOME/nb/netbsd" "$HOME/out/xfs.kmod" ../sets img "$ROUNDS"
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: console-${{ matrix.branch }}
           path: |
-            console.log
+            self/console.log
+            mnt/console.log
             ~/out/xfs.kmod
           retention-days: 5
