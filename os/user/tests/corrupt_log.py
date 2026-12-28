@@ -206,22 +206,24 @@ def recover(xfsrw, img):
                              stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=err,
                              env={**os.environ, **SANITIZERS})
-        stacks = None
+        slow = stacks = None
         try:
             p.wait(timeout=15)
         except subprocess.TimeoutExpired:
             stacks = backtraces(p)
         try:
             p.wait(timeout=105)
-            if stacks:
-                print("slow:\n" + stacks, flush=True)
-            stacks = None
+            slow, stacks = stacks, None
         except subprocess.TimeoutExpired:
             stacks = backtraces(p)
             p.kill()
             p.wait()
         err.seek(0)
         text = err.read()
+    if slow:
+        main_thread = slow[slow.rfind("\nThread 1 "):]
+        print("slow, status %d:%s\n%s" % (p.returncode, main_thread,
+              text[-1500:].decode(errors="replace")), flush=True)
     return subprocess.CompletedProcess(p.args, p.returncode, stacks, text)
 
 
