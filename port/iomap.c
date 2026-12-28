@@ -141,6 +141,19 @@ iomap_file_buffered_write(struct kiocb *iocb, struct iov_iter *from,
 }
 
 /*
+ * What is in the file now.  A shared block has its new place in iomap, which
+ * was never written, and what a program sees in srcmap.
+ */
+static bool
+reads_as_zero(const struct iomap_iter *it)
+{
+	const struct iomap *m = it->srcmap.type != IOMAP_HOLE ? &it->srcmap :
+	    &it->iomap;
+
+	return m->type == IOMAP_HOLE || m->type == IOMAP_UNWRITTEN;
+}
+
+/*
  * Data that is only in the cache can be anywhere, also over a hole that is
  * about to get blocks from the COW fork.  Once it has been written back the
  * map says all: nobody can add to it, as both locks are held.
@@ -168,8 +181,7 @@ iomap_zero_range(struct inode *ip, loff_t pos, loff_t len, bool *did_zero,
 	while (error == 0 && (error = next(&it)) > 0) {
 		n = iomap_length(&it);
 		error = 0;
-		if (it.iomap.type != IOMAP_HOLE &&
-		    it.iomap.type != IOMAP_UNWRITTEN) {
+		if (!reads_as_zero(&it)) {
 			error = -os_vn_zero(vn, it.pos, it.pos + n);
 			if (did_zero != NULL)
 				*did_zero = true;
