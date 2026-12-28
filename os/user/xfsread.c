@@ -612,6 +612,7 @@ main(int argc, char **argv)
 		usage();
 	xport_unmount(sb);
 	xport_fini();
+	xport_thread_exit(os_thread_local());	/* what a thread has */
 	os_user_bdev_close(args.bdev);
 	free(seen);
 	free(chunk);
