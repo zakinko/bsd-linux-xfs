@@ -18,18 +18,31 @@ XPORT=		${.CURDIR}/../../..
 KMOD=		xfs
 SRCS=		nb_module.c
 SRCS+=		os_block.c os_mem.c os_misc.c os_rcu.c os_reclaim.c
-SRCS+=		os_sync.c os_thread.c
+SRCS+=		os_sync.c os_thread.c os_vfs.c
 
-.include "${XPORT}/port/data.mk"
-.include "${XPORT}/port/sync.mk"
-SRCS+=		${PORT_SRCS} ${PORT_SYNC_SRCS}
-# bio.c iomap.c super.c vfs.c
-SRCS+=		kobject.c
+# All of port/, and the files of xfs/ that port/files.mk lists.
+.include "${XPORT}/port/files.mk"
+PORT_SRCS!=	cd ${XPORT}/port && echo *.c
+XFS_SRCS=	${XFS_LIBXFS_SRCS} ${XFS_CORE_SRCS}
+SRCS+=		${PORT_SRCS} ${XFS_SRCS}
+.PATH:		${XPORT}/xfs ${XPORT}/xfs/libxfs
+
+.for f in ${PORT_SRCS} ${XFS_SRCS} selftest_mount.c
+CPPFLAGS.${f}+=	-include ${XPORT}/port/config.h
+.endfor
+# Warnings that Linux does not enable for these, as in ../../../Makefile.
+.for f in ${XFS_SRCS} xfs_glue.c
+CPPFLAGS.${f}+=	-I${XPORT}/xfs -I${XPORT}/xfs/libxfs
+COPTS.${f}+=	-Wno-pointer-arith -Wno-write-strings -Wno-cast-qual
+COPTS.${f}+=	-Wno-sign-compare -Wno-shadow -Wno-format
+COPTS.${f}+=	-Wno-unused-but-set-variable -Wno-missing-field-initializers
+.endfor
 
 XPORT_SELFTEST?=	yes
 .if ${XPORT_SELFTEST} != "no"
 CPPFLAGS+=	-DXPORT_SELFTEST
 SRCS+=		selftest.c selftest_block.c selftest_port.c
+SRCS+=		selftest_mount.c
 SRCS+=		sync_locks.c sync_memory.c sync_wkq.c
 .PATH:		${XPORT}/port/tests
 CPPFLAGS+=	-I${XPORT}/os/netbsd/ktest -I${XPORT}/port/tests

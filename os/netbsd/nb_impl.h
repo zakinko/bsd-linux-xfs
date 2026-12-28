@@ -69,6 +69,10 @@ void	 nb_os_fini(void);
 int	 nb_bdev_attach(struct vnode *vp, bool readonly, struct os_bdev **bp);
 void	 nb_bdev_detach(struct os_bdev *b);
 
+/* As in port/xport.h, whose Linux names would collide with ours. */
+int	 xport_init(void);
+void	 xport_fini(void);
+
 #ifdef XPORT_SELFTEST
 int	 nb_selftest(const char *device);
 bool	 nb_st_alloc_fails(void);

@@ -1,0 +1,101 @@
+/* SPDX-License-Identifier: BSD-2-Clause */
+/*
+ * Copyright (c) 2026 Showta Ishizaki <zakinko@snowrabbit.org>
+ */
+
+/*
+ * The caller's identity, and the place where cached data will be.
+ *
+ * No vnodes are attached to inodes yet, see NOTES.md, so port/ has nothing to
+ * call the functions for cached data with.
+ */
+
+#include <sys/cdefs.h>
+
+#include "nb_impl.h"
+
+#include <sys/kauth.h>
+
+int
+os_vn_sync(struct os_vnode *vn, int64_t start, int64_t end)
+{
+
+	panic("%s: no vnodes yet", __func__);
+}
+
+void
+os_vn_discard(struct os_vnode *vn, int64_t start, int64_t end)
+{
+
+	panic("%s: no vnodes yet", __func__);
+}
+
+int
+os_vn_invalidate(struct os_vnode *vn, int64_t start, int64_t end)
+{
+
+	panic("%s: no vnodes yet", __func__);
+}
+
+void
+os_vn_setsize(struct os_vnode *vn, int64_t size)
+{
+
+	panic("%s: no vnodes yet", __func__);
+}
+
+/* Without vnodes nothing is cached.  The rest are not asked then. */
+bool
+os_vn_dirty(struct os_vnode *vn)
+{
+
+	return false;
+}
+
+int
+os_mount_sync_data(struct os_mount *m)
+{
+
+	return 0;
+}
+
+uint32_t
+os_cred_uid(void)
+{
+
+	return kauth_cred_geteuid(kauth_cred_get());
+}
+
+uint32_t
+os_cred_gid(void)
+{
+
+	return kauth_cred_getegid(kauth_cred_get());
+}
+
+bool
+os_cred_in_group(uint32_t gid)
+{
+	const kauth_cred_t cred = kauth_cred_get();
+	int member = 0;
+
+	if (gid == kauth_cred_getegid(cred))
+		return true;
+	return kauth_cred_ismember_gid(cred, gid, &member) == 0 && member != 0;
+}
+
+/*
+ * Reserved space has an action of its own, which FFS uses as well.  For the
+ * others kauth wants to know the vnode, so the vnode operations will have to
+ * ask it, and what is left here is whether this is the superuser.
+ */
+bool
+os_cred_has(enum os_priv p)
+{
+	const kauth_cred_t cred = kauth_cred_get();
+
+	if (p == OS_PRIV_RESOURCE)
+		return kauth_authorize_system(cred,
+		    KAUTH_SYSTEM_FS_RESERVEDSPACE, 0, NULL, NULL, NULL) == 0;
+	return kauth_authorize_generic(cred, KAUTH_GENERIC_ISSUSER, NULL) == 0;
+}
