@@ -188,8 +188,19 @@ def one_round(rnd, f, start, live):
     return what
 
 
+def backtraces(p):
+    r = subprocess.run(["gdb", "-p", str(p.pid), "-batch", "-ex",
+                        "thread apply all backtrace 25"],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL)
+    return r.stdout.decode(errors="replace")
+
+
 def recover(xfsrw, img):
-    """Returns how it ended, or where all threads were if it did not."""
+    """Returns how it ended, or where all threads were if it did not.
+
+    What takes long and ends after all may wait for something that XFS does
+    every 30 seconds, so show that."""
     with tempfile.TemporaryFile() as err:
         p = subprocess.Popen([xfsrw, img, "recover"],
                              stdin=subprocess.DEVNULL,
@@ -197,14 +208,16 @@ def recover(xfsrw, img):
                              env={**os.environ, **SANITIZERS})
         stacks = None
         try:
-            p.wait(timeout=120)
+            p.wait(timeout=15)
         except subprocess.TimeoutExpired:
-            r = subprocess.run(["gdb", "-p", str(p.pid), "-batch", "-ex",
-                                "thread apply all backtrace 25"],
-                               stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL)
-            stacks = r.stdout.decode(errors="replace")
+            stacks = backtraces(p)
+        try:
+            p.wait(timeout=105)
+            if stacks:
+                print("slow:\n" + stacks, flush=True)
+            stacks = None
+        except subprocess.TimeoutExpired:
+            stacks = backtraces(p)
             p.kill()
             p.wait()
         err.seek(0)

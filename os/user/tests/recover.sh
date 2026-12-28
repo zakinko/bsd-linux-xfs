@@ -76,8 +76,10 @@ done
 
 with_log linux by_kernel
 linux=$?
+began=$(date +%s)
 "$xfsrw" ${log:+-l "$dir/ours.log"} "$dir/ours" recover 2> "$dir/ours.err"
 ours=$?
+took=$(($(date +%s) - began))
 if [ $ours -ne 0 ]; then
 	tail -40 "$dir/ours.err"
 	fail "xfsrw: status $ours, the kernel $linux"
@@ -92,7 +94,7 @@ cmp -s "$dir/linux.repair" "$dir/ours.repair" ||
 if cmp -s "$dir/linux.sum" "$dir/ours.sum"; then
 	grep -h "Starting recovery" "$dir/ours.err" > /dev/null &&
 	    what=replayed || what="had an empty log"
-	echo "$(basename "$img"): $what, $(wc -l < "$dir/ours.sum") lines"
+	echo "$(basename "$img"): $what in $took s, $(wc -l < "$dir/ours.sum") lines"
 else
 	diff "$dir/linux.sum" "$dir/ours.sum" | head -20
 	fail "manifests differ"
