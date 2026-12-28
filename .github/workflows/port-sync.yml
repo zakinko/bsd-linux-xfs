@@ -19,7 +19,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: port-sync-${{ github.ref }}
+  # A push does not take away the macOS job, which waits long for a runner.
+  group: port-sync-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:

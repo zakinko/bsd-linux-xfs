@@ -16,7 +16,8 @@
 /*
  * See os_spin_t.  os.h has no static initialiser for one, so "state" says
  * whether it has been set up; DEFINE_SPINLOCK leaves that to the first
- * spin_lock, which must therefore come from a thread.
+ * spin_lock, which must therefore come from a thread that holds no other:
+ * it may have to let another thread finish setting it up.
  *
  * Linux has no function that destroys a spin lock, and XFS frees memory that
  * has them in it.  os_spin_t has to put up with that.

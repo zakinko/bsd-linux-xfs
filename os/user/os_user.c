@@ -511,6 +511,7 @@ void
 os_yield(void)
 {
 
+	os_user_may_sleep("os_yield");
 	(void)sched_yield();
 }
 

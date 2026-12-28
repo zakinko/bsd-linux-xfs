@@ -74,6 +74,9 @@
 
 #define barrier()	__asm__ __volatile__("" : : : "memory")
 
+/* In a loop that waits for another CPU. */
+#define cpu_relax()	os_yield()
+
 #ifdef XPORT_TSAN
 
 /*
