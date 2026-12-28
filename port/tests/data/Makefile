@@ -27,3 +27,11 @@ $(OBJS): $(wildcard *.h $(TOP)/port/*.h $(TOP)/port/*/*.h)
 
 clean:
 	rm -f $(OBJS) test-data
+
+# Each header has to be enough by itself.
+headers:
+	@for h in $(patsubst $(TOP)/port/%,%,$(wildcard \
+	    $(TOP)/port/linux/*.h $(TOP)/port/asm/*.h)); do \
+		echo "#include <$$h>" | $(CC) $(WARN) $(CPPFLAGS) \
+		    -fsyntax-only -x c - || exit 1; \
+	done
