@@ -30,5 +30,6 @@ void	 nb_st_fail(const char *file, int line, const char *what);
 } while (0)
 
 void	 nb_st_block(const char *device);
+void	 nb_st_port(void);
 
 #endif /* _OS_NETBSD_SELFTEST_H_ */

@@ -148,11 +148,20 @@ os_alloc(size_t size, int flags)
 	KASSERT(size != 0);
 	if (sleep)
 		NB_ASSERT_SLEEPABLE();
+#ifdef XPORT_SELFTEST
+	if (nb_st_alloc_fails())
+		return NULL;
+#endif
 	if (__predict_false(uvm_availmem(true) < uvmexp.freemin))
 		nb_reclaim_kick();
 	p = nb_alloc(size, sleep);
-	if (p != NULL && (flags & OS_M_ZERO))
+	if (p == NULL)
+		return NULL;
+	if (flags & OS_M_ZERO)
 		memset(p, 0, size);
+#ifdef XPORT_SELFTEST
+	nb_st_alloc_count(size);
+#endif
 	return p;
 }
 
@@ -161,6 +170,9 @@ os_free(void *p, size_t size)
 {
 	pool_cache_t pc = nb_cache_for(size);
 
+#ifdef XPORT_SELFTEST
+	nb_st_alloc_count(-(long)size);
+#endif
 	if (pc != NULL) {
 		pool_cache_put(pc, p);
 		return;

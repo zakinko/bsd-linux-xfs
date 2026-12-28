@@ -71,6 +71,9 @@ void	 nb_bdev_detach(struct os_bdev *b);
 
 #ifdef XPORT_SELFTEST
 int	 nb_selftest(const char *device);
+bool	 nb_st_alloc_fails(void);
+void	 nb_st_alloc_count(long bytes);
+unsigned long nb_reclaim_ask(unsigned long want);
 #endif
 
 #endif /* _OS_NETBSD_NB_IMPL_H_ */

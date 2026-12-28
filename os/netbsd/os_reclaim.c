@@ -88,18 +88,18 @@ nb_memory_short(void)
 }
 
 static unsigned long
-nb_reclaim_one(struct os_reclaim *r, int shift)
+nb_reclaim_one(struct os_reclaim *r, int shift, unsigned long want)
 {
 	unsigned long n;
 
 	n = (*r->count)(r->arg);
 	if (n == 0)
 		return 0;
-	return (*r->scan)(r->arg, MIN(n, MAX(n >> shift, NB_BATCH_MIN)));
+	return (*r->scan)(r->arg, MIN(n, MAX(n >> shift, want)));
 }
 
 static unsigned long
-nb_reclaim_pass(int shift)
+nb_reclaim_pass(int shift, unsigned long want)
 {
 	struct os_reclaim *r;
 	unsigned long freed = 0;
@@ -108,7 +108,7 @@ nb_reclaim_pass(int shift)
 	TAILQ_FOREACH(r, &nb_rc.list, link) {
 		nb_rc.busy = r;		/* keeps it on the list */
 		mutex_spin_exit(&nb_rc.lock);
-		freed += nb_reclaim_one(r, shift);
+		freed += nb_reclaim_one(r, shift, want);
 		mutex_spin_enter(&nb_rc.lock);
 		nb_rc.busy = NULL;
 		cv_broadcast(&nb_rc.idle);
@@ -116,6 +116,19 @@ nb_reclaim_pass(int shift)
 	mutex_spin_exit(&nb_rc.lock);
 	return freed;
 }
+
+#ifdef XPORT_SELFTEST
+/*
+ * For tests, while memory is plenty and our thread has nothing to do: each
+ * cache is asked for "want" objects in the thread that calls.
+ */
+unsigned long
+nb_reclaim_ask(unsigned long want)
+{
+
+	return nb_reclaim_pass(sizeof(long) * NBBY - 1, want);
+}
+#endif
 
 /*
  * One pass if somebody asked, and more for as long as memory is short and
@@ -129,7 +142,7 @@ nb_reclaim_run(bool kicked)
 
 	while (kicked || nb_memory_short()) {
 		kicked = false;
-		freed = nb_reclaim_pass(shift);
+		freed = nb_reclaim_pass(shift, NB_BATCH_MIN);
 		if (freed != 0) {
 			os_rcu_barrier();
 			nb_mem_trim();
