@@ -7,6 +7,9 @@
  * Disks.  Requests wait in one queue and several threads take them from it, so
  * they end in any order and several at a time, on a thread that is not the
  * one that made them.
+ *
+ * To see what is left after a power failure, writes can be remembered until
+ * they are flushed; see os_user_bdev_remember.
  */
 
 #include <sys/stat.h>
@@ -22,7 +25,20 @@
 #define IO_THREADS	4
 #define MAX_SECTOR	65536U
 
+/* A write that has not been flushed. */
+struct record {
+	struct record	*prev;
+	struct record	*next;
+	uint64_t	 offset;
+	size_t		 length;
+	bool		 durable;	/* it had OS_IOF_FUA */
+	char		*data;		/* what was there, and then the new */
+};
+
 struct os_bdev {
+	struct os_bdev	*next;		/* of all that are open */
+	struct record	*rec_first;
+	struct record	*rec_last;
 	int		 fd;
 	bool		 readonly;
 	bool		 closing;
@@ -63,11 +79,167 @@ transfer(int fd, bool write, char *data, uint64_t length, uint64_t offset)
 	return 0;
 }
 
-static int
-flush(int fd)
+/*
+ * The power failure.  While writes are remembered there is only one at a time
+ * on all disks, so that they have an order.
+ */
+static pthread_mutex_t rec_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct os_bdev *bdevs;		/* under rec_lock */
+static bool remember;
+static unsigned long crash_after;	/* 0 if not at all */
+static unsigned int crash_seed;
+
+void
+os_user_bdev_remember(void)
 {
 
-	return fsync(fd) == 0 ? 0 : errno;
+	remember = true;
+}
+
+void
+os_user_crash_after(unsigned long writes, unsigned int seed)
+{
+
+	os_user_bdev_remember();
+	crash_after = writes;
+	crash_seed = seed;
+}
+
+static void
+rec_drop(struct os_bdev *b)
+{
+	struct record *r;
+
+	while ((r = b->rec_first) != NULL) {
+		b->rec_first = r->next;
+		free(r->data);
+		free(r);
+	}
+	b->rec_last = NULL;
+}
+
+static void
+rec_check(int error)
+{
+
+	if (error == 0)
+		return;
+	fprintf(stderr, "power failure: %s\n", strerror(error));
+	_exit(4);
+}
+
+static void
+rec_crash_bdev(struct os_bdev *b, unsigned int *seed)
+{
+	struct record *r;
+	int keep;
+
+	for (r = b->rec_last; r != NULL; r = r->prev)
+		rec_check(transfer(b->fd, true, r->data, r->length,
+		    r->offset));
+	/* From nearly none to nearly all of them. */
+	keep = rand_r(seed) % 5;
+	for (r = b->rec_first; r != NULL; r = r->next)
+		if (r->durable || rand_r(seed) % 4 < keep)
+			rec_check(transfer(b->fd, true, r->data + r->length,
+			    r->length, r->offset));
+}
+
+/* rec_lock is held, and stays so. */
+static void __attribute__((__noreturn__))
+rec_crash(unsigned int seed)
+{
+	struct os_bdev *b;
+
+	for (b = bdevs; b != NULL; b = b->next)
+		rec_crash_bdev(b, &seed);
+	fprintf(stderr, "power failure\n");
+	_exit(0);
+}
+
+void
+os_user_crash(unsigned int seed)
+{
+
+	(void)pthread_mutex_lock(&rec_lock);
+	rec_crash(seed);
+}
+
+static struct record *
+rec_new(const struct os_io *io)
+{
+	struct record *r = calloc(1, sizeof(*r));
+
+	if (r != NULL)
+		r->data = malloc(io->length * 2);
+	if (r == NULL || r->data == NULL)
+		rec_check(ENOMEM);
+	r->offset = io->offset;
+	r->length = io->length;
+	r->durable = (io->flags & OS_IOF_FUA) != 0;
+	return r;
+}
+
+static int
+rec_write(struct os_bdev *b, const struct os_io *io)
+{
+	struct record *r = rec_new(io);
+	int error;
+
+	(void)pthread_mutex_lock(&rec_lock);
+	error = transfer(b->fd, false, r->data, r->length, r->offset);
+	rec_check(error);
+	memcpy(r->data + r->length, io->data, r->length);
+	error = transfer(b->fd, true, r->data + r->length, r->length,
+	    r->offset);
+	r->prev = b->rec_last;
+	if (b->rec_last != NULL)
+		b->rec_last->next = r;
+	else
+		b->rec_first = r;
+	b->rec_last = r;
+	if (crash_after != 0 && --crash_after == 0)
+		rec_crash(crash_seed);
+	(void)pthread_mutex_unlock(&rec_lock);
+	return error;
+}
+
+static int
+flush(struct os_bdev *b)
+{
+
+	if (!remember)
+		return fsync(b->fd) == 0 ? 0 : errno;
+	(void)pthread_mutex_lock(&rec_lock);
+	rec_drop(b);
+	(void)pthread_mutex_unlock(&rec_lock);
+	return 0;
+}
+
+static void
+rec_open(struct os_bdev *b)
+{
+
+	(void)pthread_mutex_lock(&rec_lock);
+	b->next = bdevs;
+	bdevs = b;
+	(void)pthread_mutex_unlock(&rec_lock);
+}
+
+static void
+rec_close(struct os_bdev *b)
+{
+	struct os_bdev **p;
+
+	(void)pthread_mutex_lock(&rec_lock);
+	for (p = &bdevs; *p != NULL; p = &(*p)->next) {
+		if (*p == b) {
+			*p = b->next;
+			break;
+		}
+	}
+	rec_drop(b);
+	(void)pthread_mutex_unlock(&rec_lock);
 }
 
 static int
@@ -87,30 +259,33 @@ io_check(const struct os_bdev *b, const struct os_io *io)
 }
 
 static int
-io_perform(const struct os_bdev *b, const struct os_io *io)
+io_perform(struct os_bdev *b, const struct os_io *io)
 {
 	int error;
 
 	error = io_check(b, io);
 	if (error == 0 && (io->flags & OS_IOF_PREFLUSH))
-		error = flush(b->fd);
+		error = flush(b);
 	if (error != 0)
 		return error;
 	switch (io->op) {
-	case OS_IO_READ:
 	case OS_IO_WRITE:
+		if (remember)
+			return rec_write(b, io);
+		__attribute__((__fallthrough__));
+	case OS_IO_READ:
 		error = transfer(b->fd, io->op == OS_IO_WRITE, io->data,
 		    io->length, io->offset);
 		break;
 	case OS_IO_FLUSH:
-		return flush(b->fd);
+		return flush(b);
 	case OS_IO_DISCARD:
 		return 0;	/* the old contents are as good as any */
 	default:
 		return EOPNOTSUPP;
 	}
 	if (error == 0 && (io->flags & OS_IOF_FUA))
-		error = flush(b->fd);
+		error = flush(b);
 	return error;
 }
 
@@ -158,7 +333,7 @@ os_bdev_submit(struct os_io *io)
 {
 	struct os_bdev *b = io->bdev;
 
-	os_user_may_sleep("os_bdev_submit");
+	os_user_may_submit("os_bdev_submit");
 	io->os_private[0] = NULL;
 	os_spin_enter(&b->lock);
 	if (b->last != NULL)
@@ -224,6 +399,7 @@ os_user_bdev_open(const char *path, bool readonly, unsigned int sector_size,
 		os_user_bdev_close(b);
 		return error;
 	}
+	rec_open(b);
 	*bp = b;
 	return 0;
 }
@@ -239,6 +415,7 @@ os_user_bdev_close(struct os_bdev *b)
 	os_spin_exit(&b->lock);
 	for (i = 0; i < b->nthreads; i++)
 		os_thread_join(&b->threads[i]);
+	rec_close(b);
 	if (b->fd >= 0)
 		(void)close(b->fd);
 	os_cv_destroy(&b->cv);

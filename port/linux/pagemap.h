@@ -35,8 +35,14 @@ bool	 mapping_tagged(struct address_space *, int tag);
 
 #define filemap_write_and_wait(m)	filemap_write_and_wait_range(m, 0, -1)
 #define truncate_pagecache(ip, size)	truncate_pagecache_range(ip, size, -1)
+#define file_write_and_wait_range(f, first, last)			\
+	filemap_write_and_wait_range((f)->f_mapping, first, last)
 #define filemap_range_needs_writeback(m, first, last)			\
 	mapping_tagged(m, PAGECACHE_TAG_DIRTY)
+
+/* Start to write the data, and do not wait.  It is a hint. */
+#define filemap_flush			xport_filemap_flush
+void	 filemap_flush(struct address_space *);
 
 /*
  * Called when the last reference to the inode has gone.  The system took its
@@ -47,6 +53,7 @@ bool	 mapping_tagged(struct address_space *, int tag);
 #define mapping_set_folio_min_order(m, order)	((void)((m)->min_order = (order)))
 #define mapping_set_stable_writes(m)	((void)((m)->stable_writes = true))
 #define mapping_clear_stable_writes(m)	((void)((m)->stable_writes = false))
+#define mapping_stable_writes(m)	((m)->stable_writes)
 #define mapping_gfp_mask(m)		((m)->gfp_mask)
 #define mapping_set_gfp_mask(m, g)	((void)((m)->gfp_mask = (g)))
 

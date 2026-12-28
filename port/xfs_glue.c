@@ -16,44 +16,16 @@
 #include "xfs_mount.h"
 #include "xfs_inode.h"
 #include "xfs_aops.h"
-#include "xfs_dir2.h"
-#include "xfs_dir2_priv.h"
+#include "xfs_bmap.h"
 #include "xfs_export.h"
-#include "xfs_file.h"
 #include "xfs_healthmon.h"
 #include "xfs_ioctl.h"
 #include "xfs_iomap.h"
 #include "xport.h"
 
 /*
- * xfs_file.c, xfs_aops.c: data of files.  The system moves it, by way of the
- * functions in xfs_iomap.h.
+ * Where the data of a file is.
  */
-#define READDIR_BUFSIZE	32768	/* a guess at what one call will want */
-
-static int
-glue_readdir(struct inode *dir, struct dir_context *ctx)
-{
-	struct xfs_inode *dp = XFS_I(dir);
-
-	return xfs_readdir(NULL, dp, ctx,
-	    min_t(loff_t, READDIR_BUFSIZE, dp->i_disk_size));
-}
-
-/* The work of ip->i_ioend_work, which only the files left out would start. */
-void
-xfs_end_io(struct work_struct *work)
-{
-	os_panic("xfs_end_io");
-}
-
-const struct file_operations xfs_file_operations;
-const struct file_operations xfs_dir_file_operations = {
-	.readdir	= glue_readdir
-};
-const struct address_space_operations xfs_address_space_operations;
-const struct address_space_operations xfs_dax_aops;
-
 int
 xport_read_map(struct inode *ip, loff_t pos, u64 len, struct iomap *map)
 {
@@ -74,6 +46,46 @@ xport_read_map(struct inode *ip, loff_t pos, u64 len, struct iomap *map)
 	return 0;
 }
 
+/* The map for data that goes over other data, with ILOCK held. */
+static bool
+overwrite_map(struct xfs_inode *ip, const struct xport_wb *wb, loff_t end,
+    struct iomap *map)
+{
+	struct xfs_bmbt_irec rec;
+	struct xfs_iext_cursor cur;
+
+	if (xfs_need_iread_extents(&ip->i_df) || xfs_inode_has_cow_data(ip) ||
+	    xfs_is_zoned_inode(ip) || end > ip->i_disk_size)
+		return false;
+	if (!xfs_iext_lookup_extent(ip, &ip->i_df,
+	    XFS_B_TO_FSBT(ip->i_mount, wb->pos), &cur, &rec) ||
+	    !xfs_bmap_is_written_extent(&rec))
+		return false;
+	if (xfs_bmbt_to_iomap(ip, map, &rec, 0, 0, 0) != 0)
+		return false;
+	return map->offset <= wb->pos &&
+	    map->offset + map->length >= wb->pos + wb->len;
+}
+
+int
+xport_writeback_nowait(struct inode *inode, struct xport_wb *wb)
+{
+	struct xfs_inode *ip = XFS_I(inode);
+	loff_t end = min_t(loff_t, wb->pos + (loff_t)wb->len,
+	    i_size_read(inode));
+	struct iomap map;
+	bool ok;
+
+	if (!xport_wb_valid(inode, wb) || xfs_is_shutdown(ip->i_mount) ||
+	    !xfs_ilock_nowait(ip, XFS_ILOCK_SHARED))
+		return EAGAIN;
+	ok = overwrite_map(ip, wb, end, &map);
+	xfs_iunlock(ip, XFS_ILOCK_SHARED);
+
+	/* The blocks stay the file's: the data is marked as being written. */
+	return ok ? xport_wb_overwrite(inode, wb, &map, end) : EAGAIN;
+}
+
 /*
  * xfs_export.c: files by number, for a file server.
  */
@@ -82,6 +94,12 @@ const struct export_operations xfs_export_operations;
 /*
  * xfs_ioctl.c
  */
+long
+xfs_file_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
+{
+	return -ENOTTY;
+}
+
 int
 xfs_fileattr_get(struct dentry *d, struct file_kattr *fa)
 {

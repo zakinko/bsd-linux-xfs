@@ -84,6 +84,27 @@ tool_check(const char *what, int error)
 	exit(1);
 }
 
+int
+tool_open(struct tool *t, const char *path, struct os_vnode **vnp)
+{
+	struct os_vnode *dir;
+	size_t len;
+	int error;
+
+	error = vn_root(&t->mnt, t->sb, vnp);
+	while (error == 0) {
+		path += strspn(path, "/");
+		len = strcspn(path, "/");
+		if (len == 0)
+			break;
+		dir = *vnp;
+		error = vn_lookup(dir, path, len, vnp);
+		vn_put(dir);
+		path += len;
+	}
+	return error;
+}
+
 /* Stop XFS and look for what it has left behind. */
 static void
 tool_end(struct tool *t)
@@ -122,9 +143,13 @@ tool_start(struct tool *t, const char *image)
 	tool_check(image, os_user_bdev_open(image, t->readonly, 512,
 	    &t->bdev));
 	tool_check("start", xport_init());
+	mnt_init(&t->mnt);
+	if (t->maxpages != 0)
+		t->mnt.maxpages = t->maxpages;
+	t->mnt.maxunused = t->maxunused;
 	memset(&args, 0, sizeof(args));
 	args.bdev = t->bdev;
-	args.mnt = t->mnt;
+	args.mnt = &t->mnt;
 	args.options = options;
 	args.dev = 1;
 	args.readonly = t->readonly;
@@ -135,11 +160,14 @@ tool_start(struct tool *t, const char *image)
 			exit(3);
 		tool_check("mount", error);
 	}
+	if (!t->readonly)
+		mnt_start(&t->mnt, t->sb);
 }
 
 int
 tool_stop(struct tool *t)
 {
+	mnt_stop(&t->mnt);
 	xport_unmount(t->sb);
 	tool_end(t);
 	if (fflush(stdout) != 0)

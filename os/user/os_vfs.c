@@ -4,48 +4,13 @@
  */
 
 /*
- * A system without a page cache.  Programs read files straight from the disk,
- * so there is never any cached data to write back or throw away.
+ * Who the caller is, and devices by name.  vnode.c and cache.c have the files.
  */
 
 #include <unistd.h>
 
 #include "os_vfs.h"
 #include "os_user.h"
-
-int
-os_vn_sync(struct os_vnode *vn, int64_t start, int64_t end)
-{
-	return 0;
-}
-
-void
-os_vn_discard(struct os_vnode *vn, int64_t start, int64_t end)
-{
-}
-
-int
-os_vn_invalidate(struct os_vnode *vn, int64_t start, int64_t end)
-{
-	return 0;
-}
-
-void
-os_vn_setsize(struct os_vnode *vn, int64_t size)
-{
-}
-
-bool
-os_vn_dirty(struct os_vnode *vn)
-{
-	return false;
-}
-
-int
-os_mount_sync_data(struct os_mount *m)
-{
-	return 0;
-}
 
 int
 os_bdev_open(const char *path, bool readonly, struct os_bdev **bp)

@@ -21,6 +21,9 @@
 #define bdev_is_partition(b)		((void)(b), false)
 #define bdev_dma_alignment(b)		(bdev_logical_block_size(b) - 1)
 
+/* Whether zeroes can be written without the data being sent. */
+#define bdev_write_zeroes_unmap_sectors(b)	((void)(b), 0)
+
 /*
  * os_bdev_submit takes a discard of any length and splits it, so the limit is
  * only what fits in a bio.

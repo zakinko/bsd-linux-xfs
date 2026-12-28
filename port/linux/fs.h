@@ -69,8 +69,26 @@ struct super_block;
 /*
  * Cached data; see linux/pagemap.h.
  */
+struct address_space;
+struct folio;
+struct readahead_control;
+struct swap_info_struct;
+struct writeback_control;
+
 struct address_space_operations {
-	int	 dummy;
+	int	(*read_folio)(struct file *, struct folio *);
+	void	(*readahead)(struct readahead_control *);
+	int	(*writepages)(struct address_space *,
+		    struct writeback_control *);
+	void	*dirty_folio;
+	void	*release_folio;
+	void	*invalidate_folio;
+	sector_t (*bmap)(struct address_space *, sector_t);
+	void	*migrate_folio;
+	void	*is_partially_uptodate;
+	void	*error_remove_folio;
+	int	(*swap_activate)(struct swap_info_struct *, struct file *,
+		    sector_t *);
 };
 
 struct address_space {
@@ -102,6 +120,7 @@ struct address_space {
 
 #define IS_SYNC(ip)							\
 	(((ip)->i_sb->s_flags & SB_SYNCHRONOUS) || ((ip)->i_flags & S_SYNC))
+#define IS_APPEND(ip)		(((ip)->i_flags & S_APPEND) != 0)
 #define IS_IMMUTABLE(ip)	(((ip)->i_flags & S_IMMUTABLE) != 0)
 #define IS_NOCMTIME(ip)		(((ip)->i_flags & S_NOCMTIME) != 0)
 #define IS_SWAPFILE(ip)		(((ip)->i_flags & S_SWAPFILE) != 0)
@@ -154,8 +173,8 @@ struct fstrim_range {
 #define IOP_XATTR	0x01
 
 /*
- * Locks, in the order they are listed: i_rwsem, i_data.invalidate_lock,
- * i_lock, s_inode_list_lock.
+ * Locks, in the order they are listed: s_rename, i_rwsem of directories and
+ * then of files, i_data.invalidate_lock, i_lock, s_inode_list_lock.
  *
  * i_lock	i_state, i_os, i_os_busy, and i_count going to or from 0
  */
@@ -323,31 +342,98 @@ dir_emit(struct dir_context *ctx, const char *name, int len, u64 ino,
 }
 
 /*
- * What there is of xfs_file.c in port/xfs_glue.c.
+ * An open file.  The system keeps those; port/ makes one up for each call.
  */
+struct page;
+struct pipe_inode_info;
+struct vm_area_desc;
+struct io_comp_batch;
+
 struct file_operations {
-	int	(*readdir)(struct inode *, struct dir_context *);
+	loff_t	(*llseek)(struct file *, loff_t, int);
+	ssize_t	(*read)(struct file *, char *, size_t, loff_t *);
+	ssize_t	(*read_iter)(struct kiocb *, struct iov_iter *);
+	ssize_t	(*write_iter)(struct kiocb *, struct iov_iter *);
+	ssize_t	(*splice_read)(struct file *, loff_t *,
+		    struct pipe_inode_info *, size_t, unsigned int);
+	void	*splice_write;
+	void	*iopoll;
+	int	(*iterate_shared)(struct file *, struct dir_context *);
+	long	(*unlocked_ioctl)(struct file *, unsigned int, unsigned long);
+	int	(*mmap_prepare)(struct vm_area_desc *);
+	int	(*open)(struct inode *, struct file *);
+	int	(*release)(struct inode *, struct file *);
+	int	(*fsync)(struct file *, loff_t, loff_t, int);
+	void	*get_unmapped_area;
+	long	(*fallocate)(struct file *, int, loff_t, loff_t);
+	int	(*fadvise)(struct file *, loff_t, loff_t, int);
+	loff_t	(*remap_file_range)(struct file *, loff_t, struct file *,
+		    loff_t, loff_t, unsigned int);
+	unsigned int fop_flags;
+	void	*setlease;
 };
+
+#define FOP_MMAP_SYNC		0
+#define FOP_BUFFER_RASYNC	0
+#define FOP_BUFFER_WASYNC	0
+#define FOP_DIO_PARALLEL_WRITE	0
+#define FOP_DONTCACHE		0
+
+/* Ways to move data that no system can come in by. */
+#define iter_file_splice_write	NULL
+#define iocb_bio_iopoll		NULL
+#define thp_get_unmapped_area	NULL
+#define generic_setlease	NULL
+#define generic_read_dir	NULL
+
+#define filemap_splice_read(in, ppos, pipe, len, flags)			\
+	((void)(in), (ssize_t)-EOPNOTSUPP)
+#define generic_fadvise(f, start, end, advice)	((void)(f), 0)
 
 #define FMODE_READ	0x1
 #define FMODE_WRITE	0x2
 #define FMODE_NOCMTIME	0x4
+#define FMODE_NOWAIT		0
+#define FMODE_CAN_ODIRECT	0
+#define FMODE_CAN_ATOMIC_WRITE	0
 
 /* f_flags; the numbers are our own. */
 #undef O_SYNC
 #undef O_APPEND
 #undef O_EXCL
-#define O_SYNC		0x1
+#undef O_DSYNC
+#undef __O_SYNC
+#define __O_SYNC	0x1		/* with O_DSYNC: metadata too */
 #define O_APPEND	0x2
 #define O_EXCL		0x4
+#define O_DSYNC		0x8
+#define O_SYNC		(__O_SYNC | O_DSYNC)
 
 struct file {
 	unsigned int		 f_mode;
 	unsigned int		 f_flags;
 	struct path		 f_path;
 	struct inode		*f_inode;
+	struct address_space	*f_mapping;
 	struct block_device	*f_bdev;	/* a device, not a file */
 };
+
+/* A read or write in progress. */
+struct kiocb {
+	struct file	*ki_filp;
+	loff_t		 ki_pos;
+	int		 ki_flags;
+};
+
+#define IOCB_NOWAIT	0x01
+#define IOCB_APPEND	0x02
+#define IOCB_DSYNC	0x04
+#define IOCB_SYNC	0x08	/* with IOCB_DSYNC: metadata too */
+#define IOCB_DIRECT	0x10	/* never set, so far */
+#define IOCB_ATOMIC	0x20	/* never set */
+
+#define file_mnt_idmap(f)	(&nop_mnt_idmap)
+#define file_dentry(f)		((f)->f_path.dentry)
 
 static inline struct inode *
 file_inode(const struct file *f)
@@ -407,6 +493,7 @@ struct xattr {
 #define SB_POSIXACL	0x10000
 #define SB_I_VERSION	0x800000
 #define SB_LAZYTIME	0		/* not supported */
+#define SB_NOATIME	0x0400
 #define SB_ACTIVE	0x40000000
 
 #define SB_I_CGROUPWB	0x1
@@ -494,6 +581,12 @@ struct super_block {
 	spinlock_t			 s_inode_list_lock;
 	struct list_head		 s_inodes;
 	struct os_mount			*s_os;
+
+	/*
+	 * Who locks a directory and one below it holds this, and for writing
+	 * if it is not simply its parent.
+	 */
+	struct rw_semaphore		 s_rename;
 };
 
 /*
@@ -652,6 +745,50 @@ int	 file_remove_privs(struct file *);
 int	 generic_remap_file_range_prep(struct file *, loff_t, struct file *,
 	    loff_t, loff_t *, unsigned int);
 
+/*
+ * What all kinds of files have in common when they are read and written.
+ */
+#define generic_write_checks	xport_generic_write_checks
+#define generic_write_sync	xport_generic_write_sync
+#define generic_file_read_iter	xport_generic_file_read_iter
+#define file_modified		xport_file_modified
+#define file_update_time	xport_file_update_time
+#define file_accessed		xport_file_accessed
+#define vfs_setpos		xport_vfs_setpos
+#define generic_file_llseek	xport_generic_file_llseek
+
+/* The bytes to write, cut to the limits, or a negative errno. */
+ssize_t	 generic_write_checks(struct kiocb *, struct iov_iter *);
+ssize_t	 generic_write_sync(struct kiocb *, ssize_t written);
+ssize_t	 generic_file_read_iter(struct kiocb *, struct iov_iter *);
+
+/* i_rwsem is held for writing. */
+int	 file_modified(struct file *);
+int	 file_update_time(struct file *);
+void	 file_accessed(struct file *);
+loff_t	 vfs_setpos(struct file *, loff_t, loff_t max);
+
+/* The system keeps the position in the file. */
+loff_t	 generic_file_llseek(struct file *, loff_t, int whence);
+
+/* For llseek, which does nothing else. */
+#undef SEEK_DATA
+#undef SEEK_HOLE
+#define SEEK_DATA	3
+#define SEEK_HOLE	4
+
+#define REMAP_FILE_DEDUP	0x1	/* only if the data is the same */
+#define REMAP_FILE_CAN_SHORTEN	0x2
+#define REMAP_FILE_ADVISORY	(REMAP_FILE_CAN_SHORTEN)
+
+#define kiocb_modified(iocb)		file_modified((iocb)->ki_filp)
+#define generic_file_open(ip, f)	((void)(ip), (void)(f), 0)
+#define inode_newsize_ok(ip, size)					\
+	((size) > (ip)->i_sb->s_maxbytes ? -EFBIG : 0)
+
+/* Nothing remembers that a file has no set id bits to be cleared. */
+#define IS_NOSEC(ip)		false
+
 #define file_start_write(f)	((void)(f))	/* see SB_UNFROZEN */
 #define file_end_write(f)	((void)(f))
 
@@ -754,7 +891,6 @@ XPORT_INODE_TIME(ctime)
 /* Only for a mount with lazytime, which there is none of. */
 #define inode_update_time(ip, type, flags)	((void)(ip), 0)
 #define __mark_inode_dirty(ip, flags)		((void)(ip))
-#define IOCB_NOWAIT	0x1
 
 #define generic_fill_statx_atomic_writes(st, min, max, opt)		\
 	((void)((st)->atomic_write_unit_min = (min),			\
@@ -809,6 +945,10 @@ int	 unregister_filesystem(struct file_system_type *);
 /* See SB_UNFROZEN. */
 #define sb_start_intwrite(sb)	((void)(sb))
 #define sb_end_intwrite(sb)	((void)(sb))
+#define sb_start_pagefault(sb)	((void)(sb))
+#define sb_end_pagefault(sb)	((void)(sb))
+#define sb_start_write_trylock(sb)	((void)(sb), true)
+#define sb_end_write(sb)	((void)(sb))
 
 static inline void
 super_set_uuid(struct super_block *sb, const u8 *uuid, unsigned int len)

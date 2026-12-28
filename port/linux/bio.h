@@ -28,6 +28,7 @@ struct bio_vec {
 struct bvec_iter {
 	sector_t		 bi_sector;	/* of 512 bytes */
 	unsigned int		 bi_size;	/* bytes */
+	unsigned int		 bi_offset;	/* not used */
 };
 
 /*
@@ -110,6 +111,30 @@ void	 xport_bio_stop(void);
 /* One piece is enough for any amount of memory. */
 #define bio_max_segs(n)			((void)(n), 1U)
 #define bio_add_max_vecs(p, len)	((void)(p), (void)(len), 1U)
+
+/*
+ * End a bio that is not submitted.  Completion of data may always run in
+ * completion context here, and what needs a thread has a workqueue.
+ */
+#define bio_endio		xport_bio_endio
+void	 bio_endio(struct bio *);
+
+static inline void
+bio_io_error(struct bio *bio)
+{
+	bio->bi_status = BLK_STS_IOERR;
+	bio_endio(bio);
+}
+
+#define BIO_COMPLETE_IN_TASK		0
+#define bio_set_flag(bio, flag)		((void)(bio))
+#define bio_clear_flag(bio, flag)	((void)(bio))
+#define bio_is_zone_append(bio)		((void)(bio), false)
+
+/* Checksums that a device keeps with the data are not supported. */
+#define bio_integrity(bio)		((void)(bio), false)
+#define fs_bio_integrity_alloc(bio)	((void)(bio))
+#define fs_bio_integrity_free(bio)	((void)(bio))
 
 #define bio_uninit(bio)			((void)(bio))
 #define bio_sectors(bio)		((bio)->bi_iter.bi_size >> 9)

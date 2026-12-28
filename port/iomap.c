@@ -4,12 +4,15 @@
  */
 
 /*
- * Walking the maps of a file.  See linux/iomap.h.
+ * Walking the maps of a file, and changing its cached data on the way.  See
+ * linux/iomap.h.
  */
 
 #include <linux/bug.h>
 #include <linux/iomap.h>
 #include <linux/minmax.h>
+
+#include "xport.h"
 
 /* Tell XFS what became of the map, and move on. */
 static int
@@ -63,51 +66,282 @@ iomap_iter_step(struct iomap_iter *it, iomap_begin_t begin, iomap_end_t end)
 	return 1;
 }
 
-static void __attribute__((__noreturn__))
-iomap_no_writing(const char *fn)
+/*
+ * Changing cached data
+ */
+
+/* The system's object must be there to have cached data. */
+static struct os_vnode *
+iomap_vnode(struct inode *ip)
 {
-	os_panic("%s: writing files is not part of the port yet", fn);
+	struct os_vnode *vn = xport_inode_enter(ip);
+
+	WARN_ON_ONCE(vn == NULL);
+	return vn;
 }
 
+void
+xport_size_raise(struct inode *ip, int64_t size)
+{
+	if (size > i_size_read(ip))
+		i_size_write(ip, size);
+}
+
+/*
+ * One piece of a write.  The system may have raised the size for all of it
+ * before it copied less.
+ */
+static s64
+write_piece(struct inode *ip, struct os_vnode *vn, struct os_uio *uio,
+    loff_t pos, u64 len)
+{
+	loff_t old = i_size_read(ip);
+	size_t done = 0;
+	int error;
+
+	error = os_vn_write(vn, uio, pos, len, &done);
+	if (WARN_ON_ONCE(done > len))
+		done = len;
+	if (i_size_read(ip) > max_t(loff_t, old, pos + done))
+		i_size_write(ip, max_t(loff_t, old, pos + done));
+	xport_size_raise(ip, done > 0 ? pos + (loff_t)done : 0);
+	if (done > 0)
+		return done;
+	return error != 0 ? -error : -EFAULT;
+}
+
+ssize_t
+iomap_file_buffered_write(struct kiocb *iocb, struct iov_iter *from,
+    iomap_next_t next, const struct iomap_write_ops *ops, void *private)
+{
+	struct iomap_iter it = {
+		.inode	= file_inode(iocb->ki_filp),
+		.pos	= iocb->ki_pos,
+		.len	= iov_iter_count(from),
+		.flags	= IOMAP_WRITE,
+		.private = private
+	};
+	struct os_vnode *vn = iomap_vnode(it.inode);
+	loff_t start = it.pos;
+	u64 len;
+	int error;
+
+	if (vn == NULL)
+		return -EIO;
+	while ((error = next(&it)) > 0) {
+		len = iomap_length(&it);
+		it.processed = write_piece(it.inode, vn, from->uio, it.pos,
+		    len);
+		if (it.processed > 0)
+			from->count -= it.processed;
+	}
+	xport_inode_exit(it.inode);
+	iocb->ki_pos = it.pos;
+	return it.pos > start ? it.pos - start : error;
+}
+
+/*
+ * Data that is only in the cache can be anywhere, also over a hole that is
+ * about to get blocks from the COW fork.  Once it has been written back the
+ * map says all: nobody can add to it, as both locks are held.
+ */
 int
 iomap_zero_range(struct inode *ip, loff_t pos, loff_t len, bool *did_zero,
     iomap_next_t next, const struct iomap_write_ops *ops, void *private)
 {
-	iomap_no_writing(__func__);
+	struct iomap_iter it = {
+		.inode	= ip,
+		.pos	= pos,
+		.len	= len,
+		.flags	= IOMAP_ZERO,
+		.private = private
+	};
+	int64_t start = pos, end = pos + len;
+	struct os_vnode *vn = iomap_vnode(ip);
+	int error = 0;
+	u64 n;
+
+	if (vn == NULL)
+		return -EIO;
+	if (os_vn_next_dirty(vn, &start, &end))
+		error = -os_vn_sync(vn, start, pos + len);
+	while (error == 0 && (error = next(&it)) > 0) {
+		n = iomap_length(&it);
+		error = 0;
+		if (it.iomap.type != IOMAP_HOLE &&
+		    it.iomap.type != IOMAP_UNWRITTEN) {
+			error = -os_vn_zero(vn, it.pos, it.pos + n);
+			if (did_zero != NULL)
+				*did_zero = true;
+		}
+		it.processed = error != 0 ? error : (s64)n;
+		error = 0;
+	}
+	xport_inode_exit(ip);
+	return error;
 }
 
 int
 iomap_truncate_page(struct inode *ip, loff_t pos, bool *did_zero,
     iomap_next_t next, const struct iomap_write_ops *ops, void *private)
 {
-	iomap_no_writing(__func__);
+	unsigned int bsize = i_blocksize(ip);
+	unsigned int off = pos & (bsize - 1);
+
+	if (off == 0)
+		return 0;
+	return iomap_zero_range(ip, pos, bsize - off, did_zero, next, ops,
+	    private);
 }
 
 int
 iomap_file_unshare(struct inode *ip, loff_t pos, loff_t len,
     iomap_next_t next, const struct iomap_write_ops *ops)
 {
-	iomap_no_writing(__func__);
+	loff_t size = i_size_read(ip);
+	struct iomap_iter it = {
+		.inode	= ip,
+		.pos	= pos,
+		.flags	= IOMAP_WRITE | IOMAP_UNSHARE
+	};
+	struct os_vnode *vn;
+	int error;
+	u64 n;
+
+	if (pos >= size)
+		return 0;
+	it.len = min(len, size - pos);
+	vn = iomap_vnode(ip);
+	if (vn == NULL)
+		return -EIO;
+	while ((error = next(&it)) > 0) {
+		n = iomap_length(&it);
+		it.processed = n;
+		if ((it.iomap.flags & IOMAP_F_SHARED) &&
+		    it.srcmap.type != IOMAP_HOLE &&
+		    it.srcmap.type != IOMAP_UNWRITTEN) {
+			error = os_vn_redirty(vn, it.pos, it.pos + n);
+			if (error != 0)
+				it.processed = -error;
+		}
+	}
+	xport_inode_exit(ip);
+	return error;
 }
 
-unsigned int
-iomap_fill_dirty_folios(struct iomap_iter *it, loff_t *start, loff_t end,
-    unsigned int *flags)
-{
-	iomap_no_writing(__func__);
-}
-
+/* The start and the end are those of blocks. */
 void
 iomap_write_delalloc_release(struct inode *ip, loff_t start, loff_t end,
     unsigned int flags, struct iomap *map,
     void (*punch)(struct inode *, loff_t, loff_t, struct iomap *))
 {
-	iomap_no_writing(__func__);
+	struct os_vnode *vn = iomap_vnode(ip);
+	loff_t mask = (loff_t)i_blocksize(ip) - 1;
+	int64_t dstart, dend;
+
+	while (vn != NULL && start < end) {
+		dstart = start;
+		dend = end;
+		if (!os_vn_next_dirty(vn, &dstart, &dend))
+			dstart = dend = end;
+		dstart &= ~mask;
+		dend = (dend + mask) & ~mask;
+		if (dstart > start)
+			punch(ip, start, dstart - start, map);
+		start = dend;
+	}
+	if (vn != NULL)
+		xport_inode_exit(ip);
 }
 
-int
-generic_remap_file_range_prep(struct file *in, loff_t pos_in,
-    struct file *out, loff_t pos_out, loff_t *len, unsigned int flags)
+vm_fault_t
+iomap_page_mkwrite(struct vm_fault *vmf, iomap_next_t next, void *private)
 {
-	iomap_no_writing(__func__);
+	struct inode *ip = file_inode(vmf->vma->vm_file);
+	loff_t size = i_size_read(ip);
+	struct iomap_iter it = {
+		.inode	= ip,
+		.pos	= vmf->pos,
+		.flags	= IOMAP_WRITE | IOMAP_FAULT,
+		.private = private
+	};
+	int error;
+
+	if (it.pos >= size)
+		return VM_FAULT_SIGBUS;
+	it.len = min_t(u64, vmf->len, size - it.pos);
+	while ((error = next(&it)) > 0)
+		it.processed = iomap_length(&it);
+	if (error == 0)
+		error = -vmf->ready(vmf->arg);
+	vmf->error = error;
+	return vmf_fs_error(error);
+}
+
+/*
+ * Holes and data.  Space that was never written counts as a hole unless there
+ * is dirty data in the cache for it.
+ */
+static loff_t
+seek_in_unwritten(struct os_vnode *vn, loff_t pos, u64 len, bool data)
+{
+	int64_t start = pos, end = pos + len;
+
+	if (vn == NULL || !os_vn_next_dirty(vn, &start, &end))
+		return data ? -1 : pos;
+	if (data)
+		return max_t(int64_t, start, pos);
+	if (start > pos)
+		return pos;
+	return end < pos + (int64_t)len ? end : -1;
+}
+
+/* Where in the map what is looked for begins, or -1. */
+static loff_t
+seek_in_map(struct os_vnode *vn, const struct iomap_iter *it, bool data)
+{
+	if (it->iomap.type == IOMAP_UNWRITTEN)
+		return seek_in_unwritten(vn, it->pos, iomap_length(it), data);
+	return (it->iomap.type != IOMAP_HOLE) == data ? it->pos : -1;
+}
+
+static loff_t
+iomap_seek(struct inode *ip, loff_t pos, iomap_next_t next, bool data)
+{
+	loff_t size = i_size_read(ip), found = -1;
+	struct iomap_iter it = {
+		.inode	= ip,
+		.pos	= pos,
+		.flags	= IOMAP_REPORT
+	};
+	struct os_vnode *vn;
+	int error;
+
+	if (pos < 0 || pos >= size)
+		return -ENXIO;
+	it.len = size - pos;
+	vn = xport_inode_enter(ip);
+	while (found < 0 && (error = next(&it)) > 0) {
+		found = seek_in_map(vn, &it, data);
+		it.processed = iomap_length(&it);
+	}
+	if (vn != NULL)
+		xport_inode_exit(ip);
+	if (found >= 0)
+		return found;
+	if (error < 0)
+		return error;
+	return data ? -ENXIO : size;	/* there is a hole at the end */
+}
+
+loff_t
+iomap_seek_hole(struct inode *ip, loff_t pos, iomap_next_t next)
+{
+	return iomap_seek(ip, pos, next, false);
+}
+
+loff_t
+iomap_seek_data(struct inode *ip, loff_t pos, iomap_next_t next)
+{
+	return iomap_seek(ip, pos, next, true);
 }

@@ -30,8 +30,28 @@ void	 os_user_fail_allocs(unsigned int n);
 /* How much memory os_alloc has given and not had back. */
 size_t	 os_user_allocated(void);
 
+/*
+ * For a disk whose power will fail: remember every write until the next flush.
+ * To be called before the disk is opened.
+ *
+ * os_user_crash takes back all writes since the last flush of each disk, does
+ * a random part of them again, in their order, and ends the process with
+ * status 0.  os_user_crash_after has it happen by itself after that many
+ * writes.
+ */
+void	 os_user_bdev_remember(void);
+void	 os_user_crash(unsigned int seed) __attribute__((__noreturn__));
+void	 os_user_crash_after(unsigned long writes, unsigned int seed);
+
+/*
+ * The calling thread is the one that frees memory, until told otherwise.  To
+ * sleep is a panic then, but it may do I/O.
+ */
+void	 os_user_set_reclaim(bool);
+
 /* For os/user itself. */
 void	 os_user_set_completion(bool);
 void	 os_user_may_sleep(const char *);
+void	 os_user_may_submit(const char *);
 
 #endif /* _OS_USER_OS_USER_H_ */

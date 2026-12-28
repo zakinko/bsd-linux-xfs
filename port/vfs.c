@@ -253,8 +253,8 @@ xport_inode_vnode(struct inode *ip)
 	return READ_ONCE(ip->i_os);
 }
 
-static struct os_vnode *
-inode_os_enter(struct inode *ip)
+struct os_vnode *
+xport_inode_enter(struct inode *ip)
 {
 	struct os_vnode *vn;
 
@@ -267,8 +267,8 @@ inode_os_enter(struct inode *ip)
 }
 
 /* The caller has a reference to the inode, so it outlives the wakeup. */
-static void
-inode_os_exit(struct inode *ip)
+void
+xport_inode_exit(struct inode *ip)
 {
 	bool last;
 
@@ -293,13 +293,13 @@ int
 filemap_write_and_wait_range(struct address_space *m, loff_t first,
     loff_t last)
 {
-	struct os_vnode *vn = inode_os_enter(m->host);
+	struct os_vnode *vn = xport_inode_enter(m->host);
 	int error;
 
 	if (vn == NULL)
 		return 0;
 	error = os_vn_sync(vn, first, range_end(last));
-	inode_os_exit(m->host);
+	xport_inode_exit(m->host);
 	return -error;
 }
 
@@ -307,7 +307,7 @@ int
 invalidate_inode_pages2_range(struct address_space *m, pgoff_t first,
     pgoff_t last)
 {
-	struct os_vnode *vn = inode_os_enter(m->host);
+	struct os_vnode *vn = xport_inode_enter(m->host);
 	int64_t end = OS_VN_EOF;
 	int error;
 
@@ -316,19 +316,19 @@ invalidate_inode_pages2_range(struct address_space *m, pgoff_t first,
 	if (last < (pgoff_t)(INT64_MAX >> PAGE_SHIFT))
 		end = ((int64_t)last + 1) << PAGE_SHIFT;
 	error = os_vn_invalidate(vn, (int64_t)first << PAGE_SHIFT, end);
-	inode_os_exit(m->host);
+	xport_inode_exit(m->host);
 	return -error;
 }
 
 void
 truncate_pagecache_range(struct inode *ip, loff_t first, loff_t last)
 {
-	struct os_vnode *vn = inode_os_enter(ip);
+	struct os_vnode *vn = xport_inode_enter(ip);
 
 	if (vn == NULL)
 		return;
 	os_vn_discard(vn, first, range_end(last));
-	inode_os_exit(ip);
+	xport_inode_exit(ip);
 }
 
 void
@@ -338,26 +338,37 @@ truncate_setsize(struct inode *ip, loff_t size)
 	loff_t old = i_size_read(ip);
 
 	i_size_write(ip, size);
-	vn = inode_os_enter(ip);
+	vn = xport_inode_enter(ip);
 	if (vn == NULL)
 		return;
 	os_vn_setsize(vn, size);
 	if (size < old)
 		os_vn_discard(vn, size, OS_VN_EOF);
-	inode_os_exit(ip);
+	xport_inode_exit(ip);
+}
+
+void
+filemap_flush(struct address_space *m)
+{
+	struct os_vnode *vn = xport_inode_enter(m->host);
+
+	if (vn == NULL)
+		return;
+	os_vn_flush(vn);
+	xport_inode_exit(m->host);
 }
 
 /* The system does not tell dirty data from data being written. */
 bool
 mapping_tagged(struct address_space *m, int tag)
 {
-	struct os_vnode *vn = inode_os_enter(m->host);
+	struct os_vnode *vn = xport_inode_enter(m->host);
 	bool dirty;
 
 	if (vn == NULL)
 		return false;
 	dirty = os_vn_dirty(vn);
-	inode_os_exit(m->host);
+	xport_inode_exit(m->host);
 	return dirty;
 }
 
@@ -562,6 +573,198 @@ generic_write_check_limits(struct file *f, loff_t pos, loff_t *len)
 	if (*len > limit - pos)
 		*len = limit - pos;
 	return 0;
+}
+
+/*
+ * Reading and writing
+ */
+ssize_t
+generic_write_checks(struct kiocb *iocb, struct iov_iter *from)
+{
+	loff_t n = iov_iter_count(from);
+	int error;
+
+	if (n == 0)
+		return 0;
+	if (iocb->ki_flags & IOCB_APPEND)
+		iocb->ki_pos = i_size_read(file_inode(iocb->ki_filp));
+	if (iocb->ki_pos < 0)
+		return -EINVAL;
+	error = generic_write_check_limits(iocb->ki_filp, iocb->ki_pos, &n);
+	if (error != 0)
+		return error;
+	iov_iter_truncate(from, n);
+	return n;
+}
+
+/* ki_pos is after what was written. */
+ssize_t
+generic_write_sync(struct kiocb *iocb, ssize_t written)
+{
+	struct file *f = iocb->ki_filp;
+	struct inode *ip = file_inode(f);
+	bool all = (iocb->ki_flags & IOCB_SYNC) != 0 || IS_SYNC(ip);
+	int error;
+
+	if (!all && (iocb->ki_flags & IOCB_DSYNC) == 0)
+		return written;
+	error = ip->i_fop->fsync(f, iocb->ki_pos - written, iocb->ki_pos - 1,
+	    !all);
+	return error != 0 ? error : written;
+}
+
+ssize_t
+generic_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
+{
+	struct inode *ip = file_inode(iocb->ki_filp);
+	loff_t size = i_size_read(ip);
+	struct os_vnode *vn;
+	size_t done = 0;
+	int error;
+
+	if (iocb->ki_pos < 0)
+		return -EINVAL;
+	if (iocb->ki_pos >= size)
+		return 0;
+	iov_iter_truncate(to, size - iocb->ki_pos);
+	vn = xport_inode_enter(ip);
+	if (WARN_ON_ONCE(vn == NULL))
+		return -EIO;
+	error = os_vn_read(vn, to->uio, iocb->ki_pos, iov_iter_count(to),
+	    &done);
+	xport_inode_exit(ip);
+	file_accessed(iocb->ki_filp);
+	iocb->ki_pos += done;
+	return done > 0 ? (ssize_t)done : -error;
+}
+
+/*
+ * Time stamps change with every write, but it is too much to log each of
+ * them.  Linux takes the time of the last clock tick; this is about as long.
+ */
+#define TIME_STEP	4000000		/* nanoseconds */
+
+static bool
+time_is_near(struct timespec64 a, struct timespec64 now)
+{
+	int64_t sec = now.tv_sec - a.tv_sec;
+
+	if (sec < 0 || sec > 1)
+		return false;
+	sec = sec * NSEC_PER_SEC + now.tv_nsec - a.tv_nsec;
+	return sec >= 0 && sec < TIME_STEP;
+}
+
+int
+file_update_time(struct file *f)
+{
+	struct inode *ip = file_inode(f);
+	struct timespec64 now = current_time(ip);
+
+	if (IS_NOCMTIME(ip) || (f->f_mode & FMODE_NOCMTIME) != 0)
+		return 0;
+	if (time_is_near(inode_get_mtime(ip), now) &&
+	    time_is_near(inode_get_ctime(ip), now))
+		return 0;
+	return ip->i_op->update_time(ip, FS_UPD_CMTIME, 0);
+}
+
+int
+file_modified(struct file *f)
+{
+	int error = file_remove_privs(f);
+
+	return error != 0 ? error : file_update_time(f);
+}
+
+/*
+ * The time of the last access is kept as far as programs need it that want to
+ * know whether a file has been read since it was changed, and to a day.
+ */
+void
+file_accessed(struct file *f)
+{
+	struct inode *ip = file_inode(f);
+	struct timespec64 at = inode_get_atime(ip);
+
+	if ((ip->i_sb->s_flags & (SB_RDONLY | SB_NOATIME)) != 0 ||
+	    (ip->i_flags & S_NOATIME) != 0)
+		return;
+	if (at.tv_sec > inode_get_mtime_sec(ip) &&
+	    at.tv_sec > inode_get_ctime_sec(ip) &&
+	    current_time(ip).tv_sec - at.tv_sec < 24 * 60 * 60)
+		return;
+	(void)ip->i_op->update_time(ip, FS_UPD_ATIME, 0);
+}
+
+loff_t
+vfs_setpos(struct file *f, loff_t pos, loff_t max)
+{
+	return pos < 0 || pos > max ? -EINVAL : pos;
+}
+
+loff_t
+generic_file_llseek(struct file *f, loff_t pos, int whence)
+{
+	return -EINVAL;
+}
+
+/*
+ * Sharing blocks.  Both files are locked against everything, and *len may be
+ * 0 for all there is.  A range that does not end with a block must end with the
+ * file it is from, and be the new end of the other, whose old data would show
+ * in the rest of the block otherwise.
+ */
+static int
+clone_range(const struct inode *in, loff_t pos_in, const struct inode *out,
+    loff_t pos_out, loff_t *lenp)
+{
+	loff_t size = i_size_read(in), mask = (loff_t)i_blocksize(in) - 1;
+	loff_t len = *lenp;
+
+	if (((pos_in | pos_out) & mask) != 0 || pos_in > size)
+		return -EINVAL;
+	if (len == 0)
+		len = size - pos_in;
+	if (len > size - pos_in || len > INT64_MAX - pos_out)
+		return -EINVAL;
+	if (pos_out + len > out->i_sb->s_maxbytes)
+		return -EFBIG;
+	if ((len & mask) != 0 &&
+	    (pos_in + len != size || pos_out + len < i_size_read(out)))
+		return -EINVAL;
+	if (in == out && pos_in < pos_out + len && pos_out < pos_in + len)
+		return -EINVAL;
+	*lenp = len;
+	return 0;
+}
+
+int
+generic_remap_file_range_prep(struct file *in, loff_t pos_in,
+    struct file *out, loff_t pos_out, loff_t *len, unsigned int flags)
+{
+	struct inode *from = file_inode(in), *to = file_inode(out);
+	int error;
+
+	if (flags & REMAP_FILE_DEDUP)
+		return -EOPNOTSUPP;	/* needs both to be compared */
+	if (IS_IMMUTABLE(to) || IS_SWAPFILE(from) || IS_SWAPFILE(to))
+		return IS_IMMUTABLE(to) ? -EPERM : -ETXTBSY;
+	if (!S_ISREG(from->i_mode) || !S_ISREG(to->i_mode))
+		return -EINVAL;
+	error = clone_range(from, pos_in, to, pos_out, len);
+	if (error != 0 || *len == 0)
+		return error;
+
+	inode_dio_wait(from);
+	if (from != to)
+		inode_dio_wait(to);
+	error = filemap_write_and_wait_range(from->i_mapping, pos_in,
+	    pos_in + *len - 1);
+	if (error == 0)
+		error = filemap_write_and_wait_range(to->i_mapping, pos_out,
+		    pos_out + *len - 1);
+	return error != 0 ? error : file_modified(out);
 }
 
 /* The set group id bit only means that if the group may run the file. */

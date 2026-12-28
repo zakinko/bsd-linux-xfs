@@ -38,18 +38,10 @@
 #include <linux/minmax.h>
 
 #include "tool.h"
+#include "vnode.h"
 
 #define CHUNK		(256 * 1024)
 #define MAXDEPTH	512
-
-/* What the system keeps for an open file. */
-struct os_vnode {
-	struct inode	*ip;
-};
-
-struct os_mount {
-	int	 dummy;
-};
 
 struct name {
 	struct name	*next;
@@ -69,49 +61,6 @@ static char *chunk;
 
 static uint64_t *seen;		/* directories; a table of open addressing */
 static size_t nseen, seensize;
-
-/*
- * Files.  An open file has an object of the system's attached.
- */
-static int
-file_attach(struct os_vnode *vn, struct inode *ip)
-{
-	int error;
-
-	vn->ip = ip;
-	error = xport_inode_attach(ip, vn);
-	if (error != 0)
-		iput(ip);
-	return error;
-}
-
-static void
-file_close(struct os_vnode *vn)
-{
-	xport_inode_detach(vn->ip);
-	iput(vn->ip);
-}
-
-static int
-file_open(struct os_vnode *dir, const char *name, size_t len,
-    struct os_vnode *vn)
-{
-	struct inode *ip;
-	int error;
-
-	error = xport_lookup(dir->ip, name, len, &ip);
-	if (error != 0)
-		return error;
-	return file_attach(vn, ip);
-}
-
-static int
-root_open(struct super_block *sb, struct os_vnode *vn)
-{
-	struct inode *ip = igrab(d_inode(sb->s_root));
-
-	return ip == NULL ? EIO : file_attach(vn, ip);
-}
 
 /* n bytes at pos, all within the file, into chunk. */
 static int
@@ -348,20 +297,20 @@ walk_entry(struct os_vnode *dir, const char *path, const struct name *n,
     int depth, bool contents)
 {
 	size_t len = strlen(path);
-	struct os_vnode vn;
+	struct os_vnode *vn;
 	char *sub;
 	int error;
 
 	sub = tool_malloc(len + n->len + 2);
 	sprintf(sub, "%s%s%s", path, len > 1 ? "/" : "", n->str);
-	error = file_open(dir, n->str, n->len, &vn);
+	error = vn_lookup(dir, n->str, n->len, &vn);
 	if (error != 0) {
 		tool_complain("open", sub, error);
 	} else {
-		if (vn.ip->i_ino != n->ino)
+		if (vn->ip->i_ino != n->ino)
 			tool_complain("lookup and readdir disagree", sub, EIO);
-		walk(&vn, sub, depth + 1, contents);
-		file_close(&vn);
+		walk(vn, sub, depth + 1, contents);
+		vn_put(vn);
 	}
 	free(sub);
 }
@@ -394,82 +343,57 @@ walk(struct os_vnode *vn, const char *path, int depth, bool contents)
 	}
 }
 
-static int
-path_open(struct super_block *sb, const char *path, struct os_vnode *vn)
-{
-	struct os_vnode dir;
-	size_t len;
-	int error;
-
-	error = root_open(sb, vn);
-	while (error == 0) {
-		path += strspn(path, "/");
-		len = strcspn(path, "/");
-		if (len == 0)
-			break;
-		dir = *vn;
-		/* The object goes by its address. */
-		xport_inode_detach(dir.ip);
-		error = xport_inode_attach(dir.ip, &dir);
-		if (error == 0)
-			error = file_open(&dir, path, len, vn);
-		file_close(&dir);
-		path += len;
-	}
-	return error;
-}
-
 /*
  * Commands
  */
 static void
-do_walk(struct super_block *sb, const char *path, bool contents)
+do_walk(struct tool *t, const char *path, bool contents)
 {
-	struct os_vnode vn;
+	struct os_vnode *vn;
 	int error;
 
-	error = path_open(sb, path, &vn);
+	error = tool_open(t, path, &vn);
 	if (error != 0) {
 		tool_complain("open", path, error);
 		return;
 	}
-	walk(&vn, path, 0, contents);
-	file_close(&vn);
+	walk(vn, path, 0, contents);
+	vn_put(vn);
 }
 
 static void
-do_file(struct super_block *sb, const char *path, bool cat)
+do_file(struct tool *t, const char *path, bool cat)
 {
-	struct os_vnode vn;
+	struct os_vnode *vn;
 	int error;
 
-	error = path_open(sb, path, &vn);
+	error = tool_open(t, path, &vn);
 	if (error != 0) {
 		tool_complain("open", path, error);
 		return;
 	}
 	if (!cat) {
-		print_file(&vn, path, true);
+		print_file(vn, path, true);
 	} else {
-		error = S_ISREG(vn.ip->i_mode) ?
-		    read_file(&vn, write_out, NULL) : EINVAL;
+		error = S_ISREG(vn->ip->i_mode) ?
+		    read_file(vn, write_out, NULL) : EINVAL;
 		if (error != 0)
 			tool_complain("read", path, error);
 	}
-	file_close(&vn);
+	vn_put(vn);
 }
 
 static bool
-run(struct super_block *sb, int argc, char **argv)
+run(struct tool *t, int argc, char **argv)
 {
 	if (argc == 1 && strcmp(argv[0], "ls-R") == 0)
-		do_walk(sb, "/", false);
+		do_walk(t, "/", false);
 	else if (argc == 1 && strcmp(argv[0], "sum") == 0)
-		do_walk(sb, "/", true);
+		do_walk(t, "/", true);
 	else if (argc == 2 && strcmp(argv[0], "stat") == 0)
-		do_file(sb, argv[1], false);
+		do_file(t, argv[1], false);
 	else if (argc == 2 && strcmp(argv[0], "cat") == 0)
-		do_file(sb, argv[1], true);
+		do_file(t, argv[1], true);
 	else
 		return false;
 	return true;
@@ -486,14 +410,12 @@ usage(void)
 int
 main(int argc, char **argv)
 {
-	struct os_mount mnt;
 	struct tool t;
 	int ch, status;
 
 	tool_name = "xfsread";
 	memset(&t, 0, sizeof(t));
 	t.readonly = true;
-	t.mnt = &mnt;
 	while ((ch = getopt(argc, argv, "l:m:n")) != -1) {
 		switch (ch) {
 		case 'l':
@@ -516,7 +438,7 @@ main(int argc, char **argv)
 
 	chunk = tool_malloc(CHUNK);
 	tool_start(&t, argv[0]);
-	if (!run(t.sb, argc - 1, argv + 1))
+	if (!run(&t, argc - 1, argv + 1))
 		usage();
 	status = tool_stop(&t);
 	free(seen);

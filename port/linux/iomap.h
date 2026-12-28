@@ -25,9 +25,12 @@
  * allowed for reading; a writer has to let XFS see what became of the map.
  */
 
+#include <linux/bio.h>
 #include <linux/blk_types.h>
 #include <linux/fs.h>
 #include <linux/pagemap.h>
+#include <linux/swap.h>
+#include <linux/writeback.h>
 
 /* type */
 #define IOMAP_HOLE		0
@@ -96,6 +99,8 @@ typedef int (*iomap_next_t)(struct iomap_iter *);
 #define iomap_iter_step		xport_iomap_iter_step
 int	 iomap_iter_step(struct iomap_iter *, iomap_begin_t, iomap_end_t);
 
+typedef iomap_next_t iomap_iter_next_fn;
+
 #define DECLARE_IOMAP_ITER_NEXT(name)					\
 	int name(struct iomap_iter *)
 #define DEFINE_IOMAP_ITER_NEXT_END(name, begin, end)			\
@@ -126,15 +131,28 @@ struct iomap_write_ops {
 };
 
 /*
- * Changing data by way of the cache.  These belong to the stage of the port
- * that writes files, and panic until then.  A mount that is read only does not
- * get here.
+ * Changing data by way of the system's cache; see os_vfs.h.
+ *
+ * iomap_file_buffered_write	i_rwsem is held for writing
+ * iomap_zero_range		and invalidate_lock too: zeroes are written
+ *				where the file has data; holes, and space not
+ *				written yet, are left as they are.
+ * iomap_truncate_page		the same from pos to the end of its block
+ * iomap_file_unshare		have shared blocks in the range written again
+ * iomap_write_delalloc_release	give back what was reserved for a range,
+ *				except where there is dirty data
+ * iomap_page_mkwrite		a page is about to be written to by way of
+ *				a mapping
  */
 #define iomap_zero_range		xport_iomap_zero_range
 #define iomap_truncate_page		xport_iomap_truncate_page
 #define iomap_file_unshare		xport_iomap_file_unshare
 #define iomap_fill_dirty_folios		xport_iomap_fill_dirty_folios
 #define iomap_write_delalloc_release	xport_iomap_write_delalloc_release
+#define iomap_file_buffered_write	xport_iomap_file_buffered_write
+#define iomap_page_mkwrite		xport_iomap_page_mkwrite
+#define iomap_seek_hole			xport_iomap_seek_hole
+#define iomap_seek_data			xport_iomap_seek_data
 
 int	 iomap_zero_range(struct inode *, loff_t, loff_t, bool *, iomap_next_t,
 	    const struct iomap_write_ops *, void *);
@@ -142,8 +160,26 @@ int	 iomap_truncate_page(struct inode *, loff_t, bool *, iomap_next_t,
 	    const struct iomap_write_ops *, void *);
 int	 iomap_file_unshare(struct inode *, loff_t, loff_t, iomap_next_t,
 	    const struct iomap_write_ops *);
-unsigned int iomap_fill_dirty_folios(struct iomap_iter *, loff_t *, loff_t,
-	    unsigned int *);
+ssize_t	 iomap_file_buffered_write(struct kiocb *, struct iov_iter *,
+	    iomap_next_t, const struct iomap_write_ops *, void *);
+vm_fault_t iomap_page_mkwrite(struct vm_fault *, iomap_next_t, void *);
+
+/* The next hole or data from an offset on; -ENXIO at the end. */
+loff_t	 iomap_seek_hole(struct inode *, loff_t, iomap_next_t);
+loff_t	 iomap_seek_data(struct inode *, loff_t, iomap_next_t);
+
+/*
+ * XFS asks for the dirty data in a range before it says that there is nothing
+ * to clear.  iomap_zero_range had it written back first, so there is none.
+ */
+static inline unsigned int
+iomap_fill_dirty_folios(struct iomap_iter *it, loff_t *start, loff_t end,
+    unsigned int *flags)
+{
+	*start = end;
+	return 0;
+}
+
 void	 iomap_write_delalloc_release(struct inode *, loff_t, loff_t,
 	    unsigned int, struct iomap *,
 	    void (*)(struct inode *, loff_t, loff_t, struct iomap *));
@@ -158,6 +194,170 @@ iomap_last_written_block(struct inode *ip, loff_t pos, ssize_t written)
 		return pos & ~((loff_t)bsize - 1);
 	return (pos + written + bsize - 1) & ~((loff_t)bsize - 1);
 }
+
+/*
+ * Writing back.  An ioend is one request for data that is contiguous in the
+ * file and on the disk, and of a kind.  It ends with iomap_finish_ioends(),
+ * perhaps after XFS has changed the map of the file, and the system is told
+ * then about each piece of its data; see xport_writeback.
+ */
+#define IOMAP_IOEND_SHARED	0x0001
+#define IOMAP_IOEND_UNWRITTEN	0x0002
+#define IOMAP_IOEND_BOUNDARY	0x0004
+#define IOMAP_IOEND_DIRECT	0x0008
+#define IOMAP_IOEND_INTEGRITY	0	/* see bdev_has_integrity_csum */
+
+#define XPORT_IOEND_PIECES	32
+
+struct iomap_ioend {
+	struct list_head	 io_list;	/* others merged into this */
+	u16			 io_flags;
+	bool			 io_reserve;	/* where it came from */
+	unsigned int		 io_npieces;
+	struct inode		*io_inode;
+	size_t			 io_size;	/* not past the end of file */
+	loff_t			 io_offset;
+	sector_t		 io_sector;
+	void			*io_private;
+	unsigned int		 io_bvec_offset;
+	struct bio		 io_bio;
+	struct xport_wb		*io_wb[XPORT_IOEND_PIECES];
+	struct bio_vec		 io_vecs[XPORT_IOEND_PIECES];
+};
+
+static inline struct iomap_ioend *
+iomap_ioend_from_bio(struct bio *bio)
+{
+	return container_of(bio, struct iomap_ioend, io_bio);
+}
+
+struct iomap_writepage_ctx;
+
+/*
+ * writeback_range puts len bytes at pos, or less, into an ioend, and returns
+ * how many it has dealt with.  writeback_submit sends the ioend, or ends it if
+ * error is not 0.
+ */
+struct iomap_writeback_ops {
+	ssize_t	(*writeback_range)(struct iomap_writepage_ctx *,
+		    struct folio *, u64 pos, unsigned int len, u64 end_pos);
+	int	(*writeback_submit)(struct iomap_writepage_ctx *, int error);
+};
+
+struct iomap_writepage_ctx {
+	struct iomap			 iomap;
+	struct inode			*inode;
+	struct writeback_control	*wbc;
+	const struct iomap_writeback_ops *ops;
+	void				*wb_ctx;	/* the ioend */
+};
+
+#define iomap_writepages		xport_iomap_writepages
+#define iomap_add_to_ioend		xport_iomap_add_to_ioend
+#define iomap_ioend_writeback_submit	xport_iomap_ioend_writeback_submit
+#define iomap_finish_ioends		xport_iomap_finish_ioends
+#define iomap_sort_ioends		xport_iomap_sort_ioends
+#define iomap_ioend_try_merge		xport_iomap_ioend_try_merge
+
+int	 iomap_writepages(struct iomap_writepage_ctx *);
+ssize_t	 iomap_add_to_ioend(struct iomap_writepage_ctx *, struct folio *,
+	    loff_t pos, loff_t end_pos, unsigned int len);
+int	 iomap_ioend_writeback_submit(struct iomap_writepage_ctx *, int error);
+void	 iomap_finish_ioends(struct iomap_ioend *, int error);
+
+/*
+ * Order a list by offset; and take from its front what continues the ioend, to
+ * be finished along with it.
+ */
+void	 iomap_sort_ioends(struct list_head *);
+void	 iomap_ioend_try_merge(struct iomap_ioend *, struct list_head *);
+
+/* For xport_init and xport_fini. */
+int	 xport_ioend_start(void);
+void	 xport_ioend_stop(void);
+
+/*
+ * Reading into the cache is the system's work, see xport_read_map.
+ */
+struct iomap_read_folio_ctx;
+
+struct iomap_read_ops {
+	int	(*read_folio_range)(const struct iomap_iter *,
+		    struct iomap_read_folio_ctx *, size_t);
+	void	(*submit_read)(const struct iomap_iter *,
+		    struct iomap_read_folio_ctx *);
+	struct bio_set	*bio_set;
+};
+
+struct readahead_control {
+	struct address_space	*mapping;
+};
+
+struct iomap_read_folio_ctx {
+	const struct iomap_read_ops	*ops;
+	struct folio			*cur_folio;
+	struct readahead_control	*rac;
+	void				*read_ctx;
+	loff_t				 read_ctx_file_offset;
+};
+
+#define iomap_ioend_bioset		(*(struct bio_set *)NULL)
+#define iomap_bio_read_ops		(*(const struct iomap_read_ops *)NULL)
+#define iomap_bio_read_folio_range	NULL
+#define iomap_ioend_flags(map)		((void)(map), 0)
+#define iomap_read_folio(next, ctx, private)	((void)(ctx))
+#define iomap_readahead(next, ctx, private)	((void)(ctx))
+#define iomap_bmap(m, block, next)	((void)(m), (sector_t)0)
+#define iomap_swapfile_activate(sis, f, span, next)			\
+	((void)(sis), (void)(f), (void)(span), -EOPNOTSUPP)
+#define iomap_dirty_folio		NULL
+#define iomap_release_folio		NULL
+#define iomap_invalidate_folio		NULL
+#define iomap_is_partially_uptodate	NULL
+#define filemap_migrate_folio		NULL
+#define generic_error_remove_folio	NULL
+#define noop_dirty_folio		NULL
+
+/* For data with checksums that the device keeps. */
+#define iomap_ioend_integrity_verify(ioend)	((void)(ioend), 0)
+#define iomap_bounce_read(ioend, align, submit)	((void)(ioend), (void)(submit))
+#define iomap_bounce_read_end_io(ioend, bio, error)			\
+	((void)(ioend), (void)(bio), (void)(error))
+#define bio_prepare_reissue(bio, bdev)	((void)(bio))
+
+static inline struct iomap_ioend *
+iomap_init_ioend(struct inode *ip, struct bio *bio, loff_t pos, u16 flags)
+{
+	os_panic("iomap_init_ioend");
+}
+
+/*
+ * I/O past the cache is not offered.  xport_write never sets IOCB_DIRECT.
+ */
+#define IOMAP_DIO_FORCE_WAIT		0x01
+#define IOMAP_DIO_OVERWRITE_ONLY	0x02
+#define IOMAP_DIO_FSBLOCK_ALIGNED	0x04
+#define IOMAP_DIO_BOUNCE		0x08
+#define IOMAP_DIO_UNWRITTEN		0x10
+#define IOMAP_DIO_COW			0x20
+
+struct iomap_dio_ops {
+	int		(*end_io)(struct kiocb *, ssize_t, int, unsigned int);
+	void		(*submit_io)(const struct iomap_iter *, struct bio *,
+			    loff_t);
+	struct bio_set	*bio_set;
+};
+
+static inline ssize_t
+iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter, iomap_next_t next,
+    const struct iomap_dio_ops *ops, unsigned int flags, void *private,
+    size_t done_before)
+{
+	return -EOPNOTSUPP;
+}
+
+#define iomap_dio_read_simple(iocb, iter, begin)			\
+	((void)(iocb), (void)(iter), (ssize_t)-ENOTBLK)
 
 /* CONFIG_FS_DAX is off, and IS_DAX() false, so these are never reached. */
 #define dax_zero_range(ip, pos, len, did, next)				\

@@ -14,14 +14,27 @@ writes of metadata are tried again.
 
 ## Data of files
 
+`xfs_file.c`, `xfs_aops.c` and `xfs_ioend.c` are Linux's too. They are written
+on top of Linux's iomap library and page cache. `port/iomap.c` and
+`port/ioend.c` are a library of our own with the same functions, and
+instead of a page cache there is what `port/os_vfs.h` asks of the system:
+
+* A write goes from `xport_write()` through `xfs_file.c`, which takes the locks,
+  clears what is between the old end of the file and the data, and tries
+  again when space is short, to `iomap.c`, which has XFS reserve space for a
+  piece of the range, and to `os_vn_write()`, which copies.
+* The system decides when to write back and what, and hands over
+  pieces of data (`struct xport_wb`). `xfs_aops.c` finds or makes blocks for
+  them, `ioend.c` makes requests of them, and `xfs_ioend.c` changes the map of the
+  file when they are done. Only then does the system hear of it.
+
+A `struct folio` is a piece of data on its way through `xfs_aops.c`. Reading
+into the cache is the system's work, with `xport_read_map()`. I/O that goes past
+the cache is not offered.
+
 | File | Instead |
 |---|---|
-| `xfs_file.c`, `xfs_aops.c`, `xfs_ioend.c` | The system's page cache moves the data. It asks where the data is through `xfs_iomap.h` |
 | `xfs_pnfs.c` | Layouts for NFS clients; not offered |
-
-Reading works that way. Writing will need the part of `xfs_file.c` and
-`xfs_aops.c` that is not about Linux's folios: converting delayed allocations,
-unwritten extents after I/O, the size on disk.
 
 ## Ways in from programs
 

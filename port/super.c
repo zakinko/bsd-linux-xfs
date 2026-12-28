@@ -13,6 +13,7 @@
 #include <linux/fs.h>
 #include <linux/fs_context.h>
 #include <linux/fs_parser.h>
+#include <linux/iomap.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/seq_file.h>
@@ -66,13 +67,20 @@ xport_init(void)
 	xport_sync_init();
 	xport_data_init();
 	error = xport_bio_start();
-	if (error == 0) {
-		error = xport_module_init();
-		if (error != 0)
-			xport_bio_stop();
-	}
 	if (error != 0)
-		xport_data_fini();
+		goto no_bio;
+	error = xport_ioend_start();
+	if (error != 0)
+		goto no_ioend;
+	error = xport_module_init();
+	if (error == 0)
+		return 0;
+
+	xport_ioend_stop();
+no_ioend:
+	xport_bio_stop();
+no_bio:
+	xport_data_fini();
 	return xport_errno_out(error);
 }
 
@@ -80,6 +88,7 @@ void
 xport_fini(void)
 {
 	xport_module_exit();
+	xport_ioend_stop();
 	xport_bio_stop();
 	xport_data_fini();
 	os_rcu_barrier();
@@ -275,6 +284,7 @@ super_alloc(struct fs_context *fc)
 	sb->s_os = fc->mnt;
 	snprintf(sb->s_id, sizeof(sb->s_id), "%s", os_bdev_name(fc->bdev));
 	init_rwsem(&sb->s_umount);
+	init_rwsem(&sb->s_rename);
 	spin_lock_init(&sb->s_inode_list_lock);
 	INIT_LIST_HEAD(&sb->s_inodes);
 	return xs;
@@ -344,7 +354,8 @@ xport_mount(const struct xport_mount_args *args, struct super_block **sbp)
 	fc.mnt = args->mnt;
 	fc.dev = args->dev;
 	fc.sb_flags = (args->readonly ? SB_RDONLY : 0) |
-	    (args->quiet ? SB_SILENT : 0);
+	    (args->quiet ? SB_SILENT : 0) |
+	    (args->noatime ? SB_NOATIME : 0);
 	error = xport_fstype->init_fs_context(&fc);
 	if (error != 0)
 		return xport_errno_out(error);
@@ -423,6 +434,13 @@ sync_filesystem(struct super_block *sb)
 	error = -os_mount_sync_data(sb->s_os);
 	error2 = sb->s_op->sync_fs(sb, 1);
 	return error != 0 ? error : error2;
+}
+
+int
+xport_statfs(struct super_block *sb, struct kstatfs *st)
+{
+	memset(st, 0, sizeof(*st));
+	return xport_errno_out(sb->s_op->statfs(sb->s_root, st));
 }
 
 int

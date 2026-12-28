@@ -173,6 +173,12 @@ bio_io_done(struct os_io *io, int error)
 	bio_drop(bio);
 }
 
+void
+bio_endio(struct bio *bio)
+{
+	bio_drop(bio);
+}
+
 /*
  * Submission
  */

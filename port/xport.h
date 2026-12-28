@@ -20,6 +20,7 @@
 
 #include <linux/fs.h>
 #include <linux/iomap.h>
+#include <linux/statfs.h>
 
 /*
  * Start and stop XFS.  Once each, with no mount before or after.
@@ -41,6 +42,7 @@ struct xport_mount_args {
 	dev_t		 dev;
 	bool		 readonly;
 	bool		 quiet;		/* no complaint if it is not XFS */
+	bool		 noatime;	/* reading does not change the file */
 };
 
 int	 xport_mount(const struct xport_mount_args *, struct super_block **);
@@ -55,6 +57,8 @@ void	 xport_unmount(struct super_block *);
 
 /* Write everything to stable storage. */
 int	 xport_sync(struct super_block *);
+
+int	 xport_statfs(struct super_block *, struct kstatfs *);
 
 /*
  * See os_vfs.h.  attach fails with EBUSY if the inode has an object already,
@@ -75,6 +79,20 @@ struct os_vnode *xport_inode_vnode(struct inode *);
  */
 void	 xport_inode_open_write(struct inode *);
 void	 xport_inode_close_write(struct inode *);
+
+/*
+ * An open file has been closed for the last time by whoever had opened it.
+ * XFS may give back space it has reserved past the end.
+ */
+void	 xport_release(struct inode *, bool written);
+
+/*
+ * An operation of the system on the object, as port/ itself does them: enter
+ * returns the object, or NULL if it is gone, and keeps detach waiting until
+ * the exit.
+ */
+struct os_vnode *xport_inode_enter(struct inode *);
+void	 xport_inode_exit(struct inode *);
 
 /* The system should let go of its object as soon as it is not in use. */
 bool	 xport_inode_dontcache(const struct inode *);
@@ -109,16 +127,194 @@ int	 xport_getxattr(struct inode *, const char *name, void *buf,
 int	 xport_listxattr(struct inode *, char *buf, size_t *size);
 
 /*
+ * flags is 0, XATTR_CREATE or XATTR_REPLACE.  Without a value the attribute is
+ * removed.
+ */
+int	 xport_setxattr(struct inode *, const char *name, const void *value,
+	    size_t size, int flags);
+
+/*
+ * Changing names.  The system has checked permissions, and the names, which
+ * are neither "." nor "..".  All that follow from the state of the files is
+ * checked here, with the locks held, as other threads may be at work on the
+ * same directories: that a name is free or not, that a directory is empty,
+ * is still there, or is not moved below itself, and the immutable and
+ * append only flags.  The caller holds no lock of ours.
+ *
+ * mode has the type of the file.  *ipp gets a reference to the new file.
+ *
+ * remove and rename look the names up themselves and take no notice of what
+ * the system has found before.  dir says that the name must be that of a
+ * directory, as for rmdir(2), or must not.  flags are RENAME_* in linux/fs.h.
+ */
+int	 xport_create(struct inode *dir, const char *name, size_t len,
+	    umode_t mode, dev_t rdev, struct inode **ipp);
+int	 xport_symlink(struct inode *dir, const char *name, size_t len,
+	    const char *target, struct inode **ipp);
+int	 xport_link(struct inode *dir, const char *name, size_t len,
+	    struct inode *);
+int	 xport_remove(struct inode *dir, const char *name, size_t len,
+	    bool isdir);
+int	 xport_rename(struct inode *sdir, const char *sname, size_t slen,
+	    struct inode *tdir, const char *tname, size_t tlen,
+	    unsigned int flags);
+
+/*
+ * Changing attributes, ATTR_* in linux/fs.h.  ATTR_ATIME and ATTR_MTIME
+ * without the _SET that goes with it mean now.  Set id bits go when the size
+ * changes, as with a write; on a change of owner the system asks for what it
+ * wants with ATTR_MODE.
+ */
+int	 xport_setattr(struct inode *, struct iattr *);
+
+/*
  * Where the data of a file is, for reading.  Gives the map that holds pos,
  * which is before the end of len bytes to look at; see linux/iomap.h.  A
  * type of IOMAP_MAPPED means that byte p of the file is byte
  * map->addr + (p - map->offset) of the device map->bdev->bd_os, and all others
- * read as zeroes.  A delayed allocation cannot be found in the cache's
- * absence.
+ * read as zeroes.  Space reserved for data that is not there yet is among
+ * them.
  *
  * Nothing keeps the map true after the return but the caller's holding
- * i_rwsem, or having the range locked in its cache.
+ * i_rwsem, or having the range busy in its cache, which os_vn_discard waits
+ * for.  Takes ILOCK, may read from the disk and allocate memory, and starts no
+ * transaction.
  */
 int	 xport_read_map(struct inode *, loff_t pos, u64 len, struct iomap *);
+
+/*
+ * Data of files.
+ *
+ * XFS decides on the space, the system's cache has the data:
+ *
+ *	xport_write		takes i_rwsem, reserves space for a piece of
+ *				the range, has os_vn_write() copy into the
+ *				cache, and gives back what was not used
+ *	xport_write_fault	the same for a page that is mapped
+ *	xport_writeback		turns reservations into blocks and starts to
+ *				write; when the data is on the disk, does what
+ *				is to be done to the map of the file and then
+ *				calls back
+ *
+ * So everything dirty has space, and a full disk is found by the program that
+ * writes, not later.
+ *
+ * Read and write go through XFS and come back through os_vn_read and
+ * os_vn_write.  *done is set in any case.  The offset is at *pos and moves on.
+ */
+#define XPORT_IO_APPEND	0x1	/* at the end, wherever that is; sets *pos */
+#define XPORT_IO_DSYNC	0x2	/* on stable storage afterwards */
+#define XPORT_IO_SYNC	0x4	/* with all metadata */
+
+int	 xport_read(struct inode *, struct os_uio *, loff_t *pos, size_t len,
+	    size_t *done);
+int	 xport_write(struct inode *, struct os_uio *, loff_t *pos, size_t len,
+	    int flags, size_t *done);
+
+/*
+ * Only for os_vn_write.  size is that of the file as far as anybody can see;
+ * the one on the disk follows when the data has been written.  Any context.
+ */
+void	 xport_size_raise(struct inode *, int64_t size);
+
+/*
+ * A process wants to write to a page that is mapped, len bytes at pos, whole
+ * pages.  Once there is space, ready is called, and must make the page dirty
+ * and may allow writing to it; it may return a positive errno.  It holds
+ * invalidate_lock, so nobody can take the space away before it returns.  The
+ * page is not busy when this is called: others wait for busy pages with that
+ * lock held.
+ *
+ * Every page has to come here again after it has been written back.  Its
+ * blocks may be shared with other files by then.
+ *
+ * Returns EAGAIN if it has to be tried again, and EFAULT if the page is past
+ * the end.  May start transactions, and wait for data to be written back if
+ * space is short.
+ */
+int	 xport_write_fault(struct inode *, loff_t pos, size_t len,
+	    int (*ready)(void *arg), void *arg);
+
+/*
+ * A piece of dirty data for xport_writeback.  The system fills in the first
+ * part, and marks the data as being written before the call; it leaves the
+ * struct and the data alone until done has been called.  pos and len are
+ * multiples of the size of a block.  If blocks are larger than pages, all
+ * pages of a block have to go together, also if some are clean.  The memory
+ * is mapped, and what is past the end of the file will be cleared.
+ *
+ * done gets 0, EAGAIN or another positive errno.  EAGAIN means that the data
+ * stays dirty: it is past the end of a file somebody is making shorter, or
+ * see below.  After other errors its space may be gone, and all that is left
+ * to do is to remember the error for the next os_vn_sync(), and to drop the
+ * data or treat it as clean.
+ */
+struct xport_wb {
+	loff_t	 pos;
+	size_t	 len;
+	void	*data;
+	void	(*done)(struct xport_wb *, int error);
+	void	*arg;
+
+	/* for port/ only */
+	atomic_t wb_left;
+	int	 wb_error;
+};
+
+/*
+ * Write n pieces of one file, best in the order of their offsets.  done is
+ * called exactly once for each, whatever happens, perhaps before this returns
+ * and perhaps in completion context.  Unless data only goes over other
+ * data, it is called by a thread of XFS's after a transaction.
+ *
+ * Returns the first error of those that were found at once; done has been
+ * told as well.
+ *
+ * Sleeps: takes ILOCK, starts transactions, waits for space in the log and
+ * for buffers, and allocates memory without waiting for file systems.  The
+ * thread that frees memory for all others must not call this, nor wait for one
+ * who does.
+ */
+int	 xport_writeback(struct inode *, struct xport_wb **, unsigned int n);
+
+/*
+ * The same for one piece, from the thread that frees memory: never sleeps for
+ * a lock, a transaction or memory, only for as long as os_bdev_submit does.
+ * Works if the data goes over blocks of the file that are in one piece, have
+ * been written before and are not shared.  Otherwise returns EAGAIN, and done
+ * will not be called; then wake a thread that uses xport_writeback.
+ */
+int	 xport_writeback_nowait(struct inode *, struct xport_wb *);
+
+/* For xport_writeback_nowait itself. */
+bool	 xport_wb_valid(const struct inode *, const struct xport_wb *);
+int	 xport_wb_overwrite(struct inode *, struct xport_wb *,
+	    const struct iomap *, loff_t end);
+
+/*
+ * Have data and metadata of a file on stable storage, data from start on up to
+ * end, which may be OS_VN_EOF.  With dataonly, metadata only as far as it is
+ * needed to read the data again.
+ */
+int	 xport_fsync(struct inode *, loff_t start, loff_t end, bool dataonly);
+
+/*
+ * The space of a file; mode is one of FALLOC_FL_* in linux/falloc.h, and
+ * perhaps FALLOC_FL_KEEP_SIZE.
+ */
+int	 xport_fallocate(struct inode *, int mode, loff_t pos, loff_t len);
+
+/*
+ * Have two ranges share their blocks, like FICLONERANGE of Linux.  len may be
+ * 0, for all of the file from pos on.
+ */
+int	 xport_clone(struct inode *from, loff_t from_pos, struct inode *to,
+	    loff_t to_pos, loff_t len);
+
+/* Move *pos to the next data or the next hole.  ENXIO if there is none. */
+int	 xport_seek(struct inode *, loff_t *pos, bool data);
+
+/* The file was read in a way that does not come through here. */
+void	 xport_accessed(struct inode *);
 
 #endif /* _PORT_XPORT_H_ */

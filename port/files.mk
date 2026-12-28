@@ -19,14 +19,14 @@ XFS_LIBXFS_SRCS= \
 	xfs_trans_space.c xfs_types.c
 
 XFS_CORE_SRCS= \
-	xfs_attr_inactive.c xfs_attr_item.c xfs_attr_list.c xfs_bio_io.c \
+	xfs_aops.c xfs_attr_inactive.c xfs_attr_item.c xfs_attr_list.c xfs_bio_io.c \
 	xfs_bmap_item.c xfs_bmap_util.c xfs_buf.c xfs_buf_item.c \
 	xfs_buf_item_recover.c xfs_dahash_test.c xfs_dir2_readdir.c xfs_discard.c \
 	xfs_dquot_item_recover.c xfs_error.c xfs_exchmaps_item.c \
 	xfs_exchrange.c xfs_extent_busy.c xfs_extfree_item.c \
-	xfs_filestream.c xfs_fsops.c xfs_globals.c xfs_health.c \
+	xfs_file.c xfs_filestream.c xfs_fsops.c xfs_globals.c xfs_health.c \
 	xfs_icache.c xfs_icreate_item.c xfs_inode.c xfs_inode_item.c \
-	xfs_inode_item_recover.c xfs_iomap.c xfs_iops.c xfs_itable.c \
+	xfs_inode_item_recover.c xfs_ioend.c xfs_iomap.c xfs_iops.c xfs_itable.c \
 	xfs_iunlink_item.c xfs_iwalk.c xfs_log.c xfs_log_cil.c \
 	xfs_log_recover.c xfs_message.c xfs_mount.c xfs_mru_cache.c \
 	xfs_pwork.c xfs_refcount_item.c xfs_reflink.c xfs_rmap_item.c \
@@ -36,4 +36,4 @@ XFS_CORE_SRCS= \
 # The file system side of port/; data.mk and sync.mk have the rest.  Both
 # xfs_glue.c and the files of xfs/ need xfs/ and xfs/libxfs to include from.
 PORT_FS_SRCS= \
-	bio.c file.c iomap.c kobject.c super.c vfs.c xfs_glue.c
+	bio.c file.c ioend.c iomap.c kobject.c names.c super.c vfs.c xfs_glue.c

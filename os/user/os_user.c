@@ -27,6 +27,7 @@ struct self {
 	unsigned int	 rcu_depth;
 	unsigned int	 rcu_side;
 	bool		 completion;
+	bool		 nosleep;
 	bool		 reclaim;
 };
 
@@ -92,7 +93,16 @@ os_user_set_completion(bool on)
 }
 
 void
-os_user_may_sleep(const char *what)
+os_user_set_reclaim(bool on)
+{
+
+	self()->nosleep = on;
+	self()->reclaim = on;
+}
+
+/* All but what os_user_set_reclaim forbids. */
+void
+os_user_may_submit(const char *what)
 {
 	const struct self *me = self();
 
@@ -102,6 +112,15 @@ os_user_may_sleep(const char *what)
 		os_panic("%s with %u spin locks held", what, me->spins);
 	if (me->rcu_depth != 0)
 		os_panic("%s inside os_rcu_enter", what);
+}
+
+void
+os_user_may_sleep(const char *what)
+{
+
+	if (self()->nosleep)
+		os_panic("%s in the thread that frees memory", what);
+	os_user_may_submit(what);
 }
 
 /*
