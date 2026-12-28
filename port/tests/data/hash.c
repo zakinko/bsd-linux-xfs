@@ -21,13 +21,20 @@ struct buf {
 	bool			in;
 };
 
+static void (*during_walk)(struct rhashtable *ht);
+
 static int
 buf_cmp(struct rhashtable_compare_arg *arg, const void *obj)
 {
+	void (*hook)(struct rhashtable *) = during_walk;
 	const struct map *m = arg->key;
 	const struct buf *b = obj;
 
 	BUILD_BUG_ON(offsetof(struct map, bn) != 0);
+	if (hook != NULL) {
+		during_walk = NULL;
+		hook(arg->ht);
+	}
 	return b->bn != m->bn || b->len != m->len;
 }
 
@@ -93,6 +100,42 @@ longest_chain(struct rhashtable *ht)
 	return most;
 }
 
+static int nin;
+
+static void
+double_it(struct rhashtable *ht)
+{
+	int upto = nin * 2;
+
+	while (nin < upto)
+		step(ht, nin++);
+}
+
+/*
+ * Every bucket is split while a reader is at the first entry of a chain, so
+ * that it often goes on in the wrong one.  It must not miss what it is after.
+ */
+static void
+test_split_during_walk(void)
+{
+	struct rhashtable ht;
+	int k, round;
+
+	for (round = 0; round < 50; round++) {
+		CHECK(rhashtable_init(&ht, &params) == 0);
+		for (nin = 0; nin < 150; nin++)
+			step(&ht, nin);
+		while (nin <= NBUFS / 2) {
+			k = (int)(test_rand(&rnd) % 150);
+			during_walk = double_it;
+			CHECK(find(&ht, k) == &bufs[k]);
+		}
+		for (k = 0; k < nin; k++)
+			bufs[k].in = false;
+		rhashtable_destroy(&ht);
+	}
+}
+
 void
 test_rhashtable(void)
 {
@@ -132,4 +175,6 @@ test_rhashtable(void)
 			step(&ht, i);
 	CHECK(ht.nelems == 0);
 	rhashtable_destroy(&ht);
+
+	test_split_during_walk();
 }

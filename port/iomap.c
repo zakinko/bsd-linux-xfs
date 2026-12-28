@@ -103,3 +103,10 @@ iomap_write_delalloc_release(struct inode *ip, loff_t start, loff_t end,
 {
 	iomap_no_writing(__func__);
 }
+
+int
+generic_remap_file_range_prep(struct file *in, loff_t pos_in,
+    struct file *out, loff_t pos_out, loff_t *len, unsigned int flags)
+{
+	iomap_no_writing(__func__);
+}

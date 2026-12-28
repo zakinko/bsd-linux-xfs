@@ -84,6 +84,12 @@ int	 xport_lookup(struct inode *dir, const char *name, size_t len,
 	    struct inode **);
 
 /*
+ * Read names from ctx->pos on, which is 0 at first.  See struct dir_context
+ * in linux/fs.h.  "." and ".." are among them.  The caller holds no lock.
+ */
+int	 xport_readdir(struct inode *dir, struct dir_context *);
+
+/*
  * The attributes of a file, and the target of a symbolic link, which is
  * terminated and must be given to kfree() after use.
  */
@@ -99,5 +105,18 @@ int	 xport_readlink(struct inode *, char **);
 int	 xport_getxattr(struct inode *, const char *name, void *buf,
 	    size_t *size);
 int	 xport_listxattr(struct inode *, char *buf, size_t *size);
+
+/*
+ * Where the data of a file is, for reading.  Gives the map that holds pos,
+ * which is before the end of len bytes to look at; see linux/iomap.h.  A
+ * type of IOMAP_MAPPED means that byte p of the file is byte
+ * map->addr + (p - map->offset) of the device map->bdev->bd_os, and all others
+ * read as zeroes.  A delayed allocation cannot be found in the cache's
+ * absence.
+ *
+ * Nothing keeps the map true after the return but the caller's holding
+ * i_rwsem, or having the range locked in its cache.
+ */
+int	 xport_read_map(struct inode *, loff_t pos, u64 len, struct iomap *);
 
 #endif /* _PORT_XPORT_H_ */

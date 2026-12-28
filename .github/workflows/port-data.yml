@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# The data structures of port/ on machines of either byte order and either
+# size of long, and under the sanitizers.
+
+name: port-data
+
+on:
+  push:
+    paths:
+      - 'port/**'
+      - 'ci/check-port.sh'
+      - '.github/workflows/port-data.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: port-data-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc
+            cc: gcc
+          - name: clang
+            cc: clang
+          - name: asan-ubsan
+            cc: gcc
+            san: -fsanitize=address,undefined -fno-sanitize-recover=all
+          - name: clang-asan-ubsan
+            cc: clang
+            san: -fsanitize=address,undefined -fno-sanitize-recover=all
+          - name: tsan
+            cc: clang
+            san: -fsanitize=thread
+          - name: i386
+            cc: gcc -m32
+            pkg: gcc-multilib
+            san: -fsanitize=address,undefined -fno-sanitize-recover=all
+          - name: s390x
+            cc: s390x-linux-gnu-gcc
+            pkg: gcc-s390x-linux-gnu qemu-user
+            run: qemu-s390x -L /usr/s390x-linux-gnu
+          - name: powerpc
+            cc: powerpc-linux-gnu-gcc
+            pkg: gcc-powerpc-linux-gnu qemu-user
+            run: qemu-ppc -L /usr/powerpc-linux-gnu
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            ci
+            port
+
+      # Until the other parts are in this branch, they come from theirs.
+      - run: |
+          for b in sync fs; do
+            git fetch -q --depth 1 origin $b
+            git archive FETCH_HEAD port | tar -x --skip-old-files
+          done
+
+      - run: sh ci/check-port.sh
+      - if: matrix.pkg != ''
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends ${{ matrix.pkg }}
+      - run: |
+          make -C port/tests/data headers CC='${{ matrix.cc }}'
+          make -C port/tests/data -j4 CC='${{ matrix.cc }}' \
+              SAN='${{ matrix.san }}'
+      - working-directory: port/tests/data
+        run: timeout 600 ${{ matrix.run }} ./test-data

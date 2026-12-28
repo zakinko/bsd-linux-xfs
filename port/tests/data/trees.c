@@ -174,8 +174,9 @@ test_radix(gfp_t gfp)
 static void
 test_preload(void)
 {
-	struct radix_tree_root r;
+	struct radix_tree_root r, r2;
 	unsigned int i;
+	long before;
 
 	test_nosleep_fails = true;
 	for (i = 0; i < BITS_PER_LONG; i++) {
@@ -192,6 +193,31 @@ test_preload(void)
 		os_rcu_barrier();
 	}
 	test_nosleep_fails = false;
+
+	/* Two at a time each have enough for the largest insertion. */
+	test_nosleep_fails = true;
+	xport_radix_fini();
+	INIT_RADIX_TREE(&r, GFP_ATOMIC);
+	INIT_RADIX_TREE(&r2, GFP_ATOMIC);
+	for (i = 0; i < 2; i++) {
+		CHECK(radix_tree_preload(GFP_KERNEL) == 0);
+		CHECK(radix_tree_preload(GFP_KERNEL) == 0);
+		CHECK(radix_tree_insert(&r, i ? ULONG_MAX : 0, object) == 0);
+		CHECK(radix_tree_insert(&r2, i ? ULONG_MAX : 0, object) == 0);
+		radix_tree_preload_end();
+		radix_tree_preload_end();
+	}
+	test_nosleep_fails = false;
+
+	/* No node is freed before the readers have left. */
+	os_rcu_barrier();
+	before = test_allocated;
+	CHECK(radix_tree_delete(&r, ULONG_MAX) == object);
+	CHECK(radix_tree_delete(&r, 0) == object);
+	CHECK(test_allocated == before && xtree_empty(&r.tree));
+	os_rcu_barrier();
+	CHECK(test_allocated < before);
+	xport_xtree_destroy(&r2.tree);
 
 	/* Without memory it says so and nothing is lost. */
 	xport_radix_fini();
