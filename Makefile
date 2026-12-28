@@ -34,7 +34,8 @@ CFLAGS+=	-std=gnu11 $(OPT) -fno-strict-aliasing \
 LDLIBS+=	-lpthread
 
 ifdef SANITIZE
-CFLAGS+=	-fsanitize=$(SANITIZE) -fno-omit-frame-pointer
+CFLAGS+=	-fsanitize=$(SANITIZE) -fno-sanitize-recover=all \
+		-fno-omit-frame-pointer
 LDFLAGS+=	-fsanitize=$(SANITIZE)
 endif
 ifdef XFS_DEBUG
@@ -61,6 +62,12 @@ $(OBJ)/xfs/%.o: xfs/%.c
 	@mkdir -p $(@D)
 	@echo "  CC $<"
 	$(Q)$(CC) $(CPPFLAGS) $(CPPFLAGS_XFS) $(CFLAGS) $(WARN_XFS) -c -o $@ $<
+
+ifdef SANITIZE
+# It takes the address of a 32 bit pointer for one of a union with a 64 bit
+# one, and then looks at the 32 bits only.
+$(OBJ)/xfs/libxfs/xfs_btree.o: CFLAGS+= -fno-sanitize=alignment
+endif
 
 # The glue knows what is inside an XFS inode.
 $(OBJ)/port/xfs_glue.o: CPPFLAGS+= $(CPPFLAGS_XFS)

@@ -133,16 +133,30 @@ def outcome(r):
     return "other error"
 
 
+# What the sanitizers find must not look like an error that xfsread reports,
+# whose exit status is 1 as well unless they are told otherwise.
+SANITIZERS = {"ASAN_OPTIONS": "exitcode=99", "UBSAN_OPTIONS": "exitcode=99",
+              "LSAN_OPTIONS": "exitcode=99"}
+
+
+def is_clean(r):
+    return r.returncode in (0, 1) and b"runtime error:" not in r.stderr and \
+        b"Sanitizer" not in r.stderr
+
+
 def survives(xfsread, img, args, desc, tally):
     try:
         r = subprocess.run([xfsread, "-m", "0x20000000"] + args,
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                           timeout=300)
+                           env={**os.environ, **SANITIZERS}, timeout=300)
     except subprocess.TimeoutExpired:
         print("%s: no end" % desc)
         return False
-    if r.returncode in (0, 1):
+    if is_clean(r):
         what = outcome(r)
+        if what == "other error" and what not in tally:
+            print("%s, for one:" % desc,
+                  r.stderr[-300:].decode(errors="replace"))
         tally[what] = tally.get(what, 0) + 1
         return True
     print("%s: status %d" % (desc, r.returncode))

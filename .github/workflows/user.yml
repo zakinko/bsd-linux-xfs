@@ -33,7 +33,9 @@ jobs:
         run: |
           sudo apt-get -q update
           sudo apt-get -qy install gcc-multilib
-          make -s -j"$(nproc)" -k OBJ=obj-32 CC='gcc -m32' NO_FORMAT=
+          # with the locks of machines that cannot change 64 bits at once
+          make -s -j"$(nproc)" -k OBJ=obj-32 NO_FORMAT= \
+              CC='gcc -m32 -DXPORT_TEST_ATOMIC64_LOCKS'
       - name: Get XFS for the kernel
         run: |
           uname -r
@@ -52,5 +54,5 @@ jobs:
           sh os/user/tests/compare.sh obj-san/xfsread img/*.img
       - name: Damaged images
         run: |
-          python3 os/user/tests/corrupt.py obj-san/xfsread img/small.img 150
+          python3 os/user/tests/corrupt.py obj-san/xfsread img/small.img 500
           python3 os/user/tests/corrupt.py obj/xfsread img/small.img 1500 1000

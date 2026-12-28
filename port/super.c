@@ -20,6 +20,7 @@
 #include <linux/slab.h>
 
 #include "data.h"
+#include "sync.h"
 #include "xport.h"
 
 static struct file_system_type *xport_fstype;
@@ -62,6 +63,7 @@ xport_init(void)
 {
 	int error;
 
+	xport_sync_init();
 	xport_data_init();
 	error = xport_bio_start();
 	if (error == 0) {

@@ -14,12 +14,17 @@ on:
       - 'port/tests/*sync*'
       - 'os/user/**'
   workflow_dispatch:
+    inputs:
+      macos:
+        description: The runner for macOS; those with ARM can be scarce
+        default: macos-15-intel
 
 permissions:
   contents: read
 
 concurrency:
-  group: port-sync-${{ github.ref }}
+  # A push does not take away the macOS job, which waits long for a runner.
+  group: port-sync-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -35,20 +40,18 @@ jobs:
         with:
           fetch-depth: 1
 
-      # Until they are in this branch, the lists and types come from there.
-      - name: Find the other headers
+      # Until the file system side is in this branch, this comes from there.
+      # Not more: a second linux/errno.h would hide the one of the system.
+      - name: Find time64.h
         run: |
-          if [ -f port/linux/list.h ] && [ -f port/linux/time64.h ]; then
+          if [ -f port/linux/time64.h ]; then
             echo "DATA=.." >> "$GITHUB_ENV"
             exit 0
           fi
           mkdir -p other
-          for b in data fs; do
-            git fetch -q --depth 1 origin "$b"
-            git archive FETCH_HEAD port/linux | tar -x -C other
-          done
-          mv other/port/linux other/linux
-          echo "DATA=../../other" >> "$GITHUB_ENV"
+          git fetch -q --depth 1 origin fs
+          git archive FETCH_HEAD port/linux/time64.h | tar -x -C other
+          echo "DATA=../../other/port" >> "$GITHUB_ENV"
 
       - run: sh ci/check-port.sh
 
@@ -58,6 +61,22 @@ jobs:
       - name: Plain, gcc
         run: |
           make -C port/tests -f Makefile.sync check DATA=$DATA CC=gcc ROUNDS=3
+
+      - name: Plain, with locks for counters of 64 bits
+        run: |
+          make -C port/tests -f Makefile.sync check DATA=$DATA CC=gcc \
+              CFLAGS=-DXPORT_TEST_ATOMIC64_LOCKS
+
+      # Without libatomic this links only if nothing wants more than the
+      # machine can do at once.
+      - name: PowerPC, 32 bits and big endian
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+              gcc-powerpc-linux-gnu libc6-dev-powerpc-cross qemu-user
+          make -C port/tests -f Makefile.sync sync_test DATA=$DATA \
+              CC=powerpc-linux-gnu-gcc
+          timeout 600 qemu-ppc -L /usr/powerpc-linux-gnu port/tests/sync_test
 
       - name: Address and undefined behaviour
         run: |
@@ -70,23 +89,25 @@ jobs:
           make -C port/tests -f Makefile.sync check DATA=$DATA CC=clang \
               SAN=-fsanitize=thread
 
+      - name: Threads, with locks for counters of 64 bits
+        run: |
+          make -C port/tests -f Makefile.sync check DATA=$DATA CC=clang \
+              SAN=-fsanitize=thread CFLAGS=-DXPORT_TEST_ATOMIC64_LOCKS
+
   macos:
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos }}
     timeout-minutes: 15
     if: github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
-      - name: Find the other headers
+      - name: Find time64.h
         run: |
-          if [ -f port/linux/list.h ] && [ -f port/linux/time64.h ]; then
+          if [ -f port/linux/time64.h ]; then
             echo "DATA=.." >> "$GITHUB_ENV"
             exit 0
           fi
           mkdir -p other
-          for b in data fs; do
-            git fetch -q --depth 1 origin "$b"
-            git archive FETCH_HEAD port/linux | tar -x -C other
-          done
-          mv other/port/linux other/linux
-          echo "DATA=../../other" >> "$GITHUB_ENV"
+          git fetch -q --depth 1 origin fs
+          git archive FETCH_HEAD port/linux/time64.h | tar -x -C other
+          echo "DATA=../../other/port" >> "$GITHUB_ENV"
       - run: make -C port/tests -f Makefile.sync check DATA=$DATA CC=clang

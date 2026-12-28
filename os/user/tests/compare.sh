@@ -12,6 +12,10 @@ xfsread=$1
 shift
 bad=0
 
+# What a sanitizer finds must not pass for an error that xfsread reports.
+export ASAN_OPTIONS=exitcode=99 UBSAN_OPTIONS=exitcode=99
+export LSAN_OPTIONS=exitcode=99
+
 fail() {
 	echo "FAILED: $*"
 	bad=1

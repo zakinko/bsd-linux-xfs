@@ -52,6 +52,7 @@
 #define __acquires_shared(x)
 #define __releases_shared(x)
 #define __must_hold_shared(x)
+#undef __counted_by			/* macOS has one of its own */
 #define __counted_by(x)
 #define __counted_by_ptr(x)
 

@@ -612,16 +612,20 @@ drop_nlink(struct inode *ip)
 	ip->i_nlink--;
 }
 
+/*
+ * XFS also reads i_size as the plain member it is, with the inode locked.
+ * These are for when it is not, and must not see half of a change.
+ */
 static inline loff_t
 i_size_read(const struct inode *ip)
 {
-	return __atomic_load_n(&ip->i_size, __ATOMIC_RELAXED);
+	return atomic64_read((const atomic64_t *)&ip->i_size);
 }
 
 static inline void
 i_size_write(struct inode *ip, loff_t size)
 {
-	__atomic_store_n(&ip->i_size, size, __ATOMIC_RELAXED);
+	atomic64_set((atomic64_t *)&ip->i_size, size);
 }
 
 static inline unsigned int
