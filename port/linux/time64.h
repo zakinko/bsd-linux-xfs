@@ -1,0 +1,28 @@
+/* SPDX-License-Identifier: BSD-2-Clause */
+/*
+ * Copyright (c) 2026 Showta Ishizaki <zakinko@snowrabbit.org>
+ */
+
+#ifndef _PORT_LINUX_TIME64_H_
+#define _PORT_LINUX_TIME64_H_
+
+#include <linux/types.h>
+
+typedef int64_t time64_t;
+
+struct timespec64 {
+	time64_t	tv_sec;
+	long		tv_nsec;
+};
+
+#ifndef NSEC_PER_SEC
+#define NSEC_PER_SEC	1000000000L
+#endif
+
+static inline bool
+timespec64_equal(const struct timespec64 *a, const struct timespec64 *b)
+{
+	return a->tv_sec == b->tv_sec && a->tv_nsec == b->tv_nsec;
+}
+
+#endif /* _PORT_LINUX_TIME64_H_ */
