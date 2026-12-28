@@ -5,7 +5,9 @@
 # what is on which disk and compares what comes to be in /out.
 
 PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
-mount -u -o rw /
+# without /etc/fstab, mount(8) would ask for "root_device"
+(cd /dev && sh MAKEDEV ld0 > /dev/null 2>&1)
+mount_ext2fs -o update,rw /dev/ld0d / || echo "T FAIL cannot write to the root"
 mount -t tmpfs tmpfs /var/shm
 . /extra/disks
 (cd /dev && sh MAKEDEV sd0 sd1 sd2 sd3 sd4 sd5 sd6 sd7 sd8 sd9 sd10 sd11 \
@@ -141,6 +143,6 @@ modunload xfs || fail modunload
 ps -axsl | grep '[x]fs' && fail "threads left behind"
 vmstat -m | grep -i xfs && fail "pools left behind"
 sync
-mount -u -o ro / || fail "remount of the root"
+mount_ext2fs -o update,ro /dev/ld0d / || fail "remount of the root"
 echo "T end"
 halt -p
