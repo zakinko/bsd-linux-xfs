@@ -33,14 +33,20 @@ struct st_job {
 	unsigned int	  number;
 };
 
-/* Called by os_alloc: whether this one is to fail. */
+/*
+ * Called by os_alloc: whether this one is to fail.  Several threads may come
+ * for the last failure, and only one may have it.
+ */
 bool
 nb_st_alloc_fails(void)
 {
+	unsigned int n;
 
-	if (__predict_true(atomic_load_relaxed(&nb_st_failing) == 0))
-		return false;
-	atomic_dec_uint(&nb_st_failing);
+	do {
+		n = atomic_load_relaxed(&nb_st_failing);
+		if (__predict_true(n == 0))
+			return false;
+	} while (atomic_cas_uint(&nb_st_failing, n, n - 1) != n);
 	return true;
 }
 
@@ -119,7 +125,8 @@ st_show_threads(void)
 	printf("xfs selftest: this takes long; the threads are\n");
 	mutex_enter(proc0.p_lock);
 	LIST_FOREACH(l, &proc0.p_lwps, l_sibling) {
-		if (l->l_name == NULL || (strncmp(l->l_name, "xfs", 3) != 0 &&
+		if (l == curlwp || l->l_name == NULL ||
+		    (strncmp(l->l_name, "xfs", 3) != 0 &&
 		    strncmp(l->l_name, "test/", 5) != 0))
 			continue;
 		printf("%s: state %d wchan %p cpu %u\n", l->l_name, l->l_stat,
