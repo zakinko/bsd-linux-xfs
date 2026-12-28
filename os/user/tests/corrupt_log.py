@@ -293,7 +293,7 @@ def main():
     signal.signal(signal.SIGTERM, stopped)
     rounds = int(rounds)
     tally, bad = {}, 0
-    longest = 0, None
+    longest, spent, start_of_all = (0, None), 0, time.monotonic()
     for i in range(seed, seed + rounds):
         rnd = random.Random(i)
         subprocess.run(["cp", "--sparse=always", img, victim], check=True)
@@ -306,8 +306,10 @@ def main():
             print("seed %d: %s: stopped after %d seconds" %
                   (i, what, time.monotonic() - began), flush=True)
             raise
+        took = time.monotonic() - began
+        spent += took
         if r.stdout is None:
-            longest = max(longest, (time.monotonic() - began, i))
+            longest = max(longest, (took, i))
         if r.stdout is not None:
             where = waits_for_memory(r.stdout)
             if what != "bytes" and where:
@@ -335,6 +337,8 @@ def main():
     for (what, came), n in sorted(tally.items()):
         print("%5d %s, %s" % (n, what, came))
     print("the longest that ended took %.1f seconds, seed %s" % longest)
+    print("%d of %d seconds went into recovery" %
+          (spent, time.monotonic() - start_of_all))
     print("%d of %d rounds failed" % (bad, rounds), flush=True)
     sys.exit(bad != 0)
 
