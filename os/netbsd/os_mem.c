@@ -9,7 +9,9 @@
  * kmem does not align an object to its size, and with DIAGNOSTIC it adds a
  * word that would spoil it if it did.  XFS does I/O straight from small
  * allocations, so powers of two up to a page come from pool caches of our
- * own.  Everything else is kmem's, through the entry points that may be used
+ * own.  So do whole pages up to NB_MAXSHIFT, rounded up to a power of two,
+ * which must start at a page; kmem uses its own pools there too, but promises
+ * nothing.  Beyond that kmem maps whole pages.  Everything else is kmem's, through the entry points that may be used
  * at IPL_VM, since objects are freed in completion context.
  *
  * OS_M_NOFS needs nothing here.  To wait for memory is to wait for the page
@@ -30,7 +32,8 @@
 #include <uvm/uvm_extern.h>
 
 #define NB_MINSHIFT	3
-#define NB_NCACHE	(OS_PAGE_SHIFT - NB_MINSHIFT + 1)
+#define NB_MAXSHIFT	16
+#define NB_NCACHE	(NB_MAXSHIFT - NB_MINSHIFT + 1)
 
 static struct {
 	pool_cache_t	 pc;
@@ -73,8 +76,9 @@ nb_mem_init(void)
 		size = (size_t)1 << (i + NB_MINSHIFT);
 		snprintf(nb_cache[i].name, sizeof(nb_cache[i].name),
 		    "xfs%zu", size);
-		nb_cache[i].pc = pool_cache_init(size, size, 0, 0,
-		    nb_cache[i].name, NULL, IPL_VM, NULL, NULL, NULL);
+		nb_cache[i].pc = pool_cache_init(size,
+		    MIN(size, PAGE_SIZE), 0, 0, nb_cache[i].name, NULL,
+		    IPL_VM, NULL, NULL, NULL);
 		pool_cache_set_drain_hook(nb_cache[i].pc, nb_mem_drain, NULL);
 	}
 	return 0;
@@ -107,9 +111,13 @@ static pool_cache_t
 nb_cache_for(size_t size)
 {
 
-	if (!powerof2(size) || size > PAGE_SIZE)
+	if (size > (size_t)1 << NB_MAXSHIFT)
 		return NULL;
-	return nb_cache[MAX(ilog2(size), NB_MINSHIFT) - NB_MINSHIFT].pc;
+	if (!powerof2(size) && (size & PAGE_MASK) != 0)
+		return NULL;
+	if (size <= 1 << NB_MINSHIFT)
+		return nb_cache[0].pc;
+	return nb_cache[ilog2(size - 1) + 1 - NB_MINSHIFT].pc;
 }
 
 static void *
