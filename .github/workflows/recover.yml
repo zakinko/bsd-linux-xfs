@@ -17,6 +17,7 @@ concurrency:
   group: recover-${{ github.ref }}
   cancel-in-progress: true
 
+# Every run makes other logs.  The seed starts with the run number.
 permissions:
   contents: read
 
@@ -52,7 +53,7 @@ jobs:
       - name: Replay
         run: |
           sudo LOG=${{ matrix.log }} timeout 2700 sh os/user/tests/crash.sh \
-              obj-san/xfsrw crash 1 24 ${{ matrix.mkfs }}
+              obj-san/xfsrw crash ${{ github.run_number }}1 24 ${{ matrix.mkfs }}
 
   # Without the assertions of XFS: they are for logs that XFS wrote.
   damaged:
@@ -74,4 +75,4 @@ jobs:
       - name: Replay damaged logs
         run: |
           sudo DAMAGE=150 timeout 2700 sh os/user/tests/crash.sh \
-              obj-san/xfsrw crash 7 6 -m metadir=1 -n parent=1 -i exchange=1
+              obj-san/xfsrw crash ${{ github.run_number }}7 6 -m metadir=1 -n parent=1 -i exchange=1

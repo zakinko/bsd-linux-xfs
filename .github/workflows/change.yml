@@ -17,6 +17,7 @@ concurrency:
   group: change-${{ github.ref }}
   cancel-in-progress: true
 
+# Every run tries programs of its own.  The seed starts with the run number.
 permissions:
   contents: read
 
@@ -51,16 +52,16 @@ jobs:
           mkfs.xfs -q ${{ matrix.mkfs }} empty
           xz -T0 empty
       - name: Run
-        run: sudo timeout 600 sh os/user/tests/rw.sh obj-san t 0 5 run ${{ matrix.mkfs }}
+        run: sudo timeout 600 sh os/user/tests/rw.sh obj-san t ${{ github.run_number }}000 5 run ${{ matrix.mkfs }}
       - name: Full
         if: always()
-        run: sudo timeout 600 sh os/user/tests/rw.sh obj-san t 100 3 full ${{ matrix.mkfs }}
+        run: sudo timeout 600 sh os/user/tests/rw.sh obj-san t ${{ github.run_number }}100 3 full ${{ matrix.mkfs }}
       - name: Chaos
         if: always()
-        run: sudo timeout 600 sh os/user/tests/rw.sh obj-san t 200 3 chaos ${{ matrix.mkfs }}
+        run: sudo timeout 600 sh os/user/tests/rw.sh obj-san t ${{ github.run_number }}200 3 chaos ${{ matrix.mkfs }}
       - name: Crash
         if: always()
-        run: sudo timeout 900 sh os/user/tests/rw.sh obj-san t 300 16 crash ${{ matrix.mkfs }}
+        run: sudo timeout 900 sh os/user/tests/rw.sh obj-san t ${{ github.run_number }}300 16 crash ${{ matrix.mkfs }}
       - name: Keep what failed
         if: failure()
         uses: actions/upload-artifact@v4
@@ -91,7 +92,7 @@ jobs:
           # TSan cannot place its memory otherwise
           sudo sysctl vm.mmap_rnd_bits=28
       - name: Run
-        run: sudo timeout 900 sh os/user/tests/rw.sh obj-tsan t 0 2 run
+        run: sudo timeout 900 sh os/user/tests/rw.sh obj-tsan t ${{ github.run_number }}000 2 run
       - name: Chaos
         if: always()
-        run: sudo timeout 900 sh os/user/tests/rw.sh obj-tsan t 200 2 chaos
+        run: sudo timeout 900 sh os/user/tests/rw.sh obj-tsan t ${{ github.run_number }}200 2 chaos
