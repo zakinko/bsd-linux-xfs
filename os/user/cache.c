@@ -445,9 +445,7 @@ page_done(struct xport_wb *wb, int error)
 
 	os_spin_enter(&m->lock);
 	p->writing = false;
-	if (error == EAGAIN)
-		p->dirty = true;
-	else if (error != 0)
+	if (error != 0)
 		vn->error = error;
 	os_cv_broadcast(&m->cv);
 	os_spin_exit(&m->lock);

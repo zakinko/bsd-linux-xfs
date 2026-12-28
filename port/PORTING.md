@@ -31,8 +31,8 @@ between. What that asks of it:
 - A piece is done when `done` is called, not when the device says so: blocks
   that were never written before, or that replace shared ones, are put into the
   file by a transaction after that.
-- `EAGAIN` from there means that the data is still dirty. Any other error is
-  final, and is to be reported by the next `os_vn_sync()`.
+- An error from there is final, and is to be reported by the next
+  `os_vn_sync()`.
 - `os_vn_next_dirty()` has to find all that is dirty or being written. XFS
   gives back the space where it finds nothing.
 

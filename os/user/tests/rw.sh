@@ -110,7 +110,6 @@ while [ $n -lt "$rounds" ] && [ $bad -eq 0 ]; do
 		sh "$here/recover.sh" "$obj/xfsrw" "$img" || fail "recover.sh"
 		"$obj/xfsrw" "$img" recover 2> "$dir/err" ||
 		    { tail -40 "$dir/err"; fail "recovery"; }
-		repair
 		by_us
 		check "$dir/ours"
 		[ $((n % 8)) -ne 0 ] || make_image "$@"

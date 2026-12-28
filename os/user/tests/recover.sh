@@ -52,9 +52,14 @@ manifest() {
 	umount "$dir/mnt"
 }
 
+# An attribute whose value was being written is still there, incomplete, after
+# the kernel has replayed the log as well.  xfs_repair does not like that.
 repair() {
-	xfs_repair -n ${logdev:+-l "$logdev"} "$dir/$1" > "$dir/$1.repair" 2>&1 ||
-	    { tail -30 "$dir/$1.repair"; fail "$1: xfs_repair"; }
+	xfs_repair -n ${logdev:+-l "$logdev"} "$dir/$1" > "$dir/out" 2>&1 ||
+	    grep -q INCOMPLETE "$dir/out" ||
+	    { tail -30 "$dir/out"; fail "$1: xfs_repair"; }
+	# groups are looked at in any order
+	grep -v "agno =" "$dir/out" | LC_ALL=C sort > "$dir/$1.repair"
 }
 
 for name in linux ours; do
@@ -74,6 +79,9 @@ for name in linux ours; do
 	with_log $name repair $name
 	with_log $name manifest $name
 done
+cmp -s "$dir/linux.repair" "$dir/ours.repair" ||
+    { diff "$dir/linux.repair" "$dir/ours.repair" | head -30
+    fail "xfs_repair says something else"; }
 if cmp -s "$dir/linux.sum" "$dir/ours.sum"; then
 	grep -h "Starting recovery" "$dir/ours.err" > /dev/null &&
 	    what=replayed || what="had an empty log"

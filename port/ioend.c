@@ -408,11 +408,11 @@ iomap_writepages(struct iomap_writepage_ctx *wpc)
 		if (WARN_ON_ONCE(!xport_wb_valid(wpc->inode, wb)))
 			error = -EINVAL;
 		else if ((end = wb_end(wpc->inode, wb)) == 0)
-			error = -EAGAIN;
+			error = 0;	/* zeroes, or about to be discarded */
 		else
 			error = wb_write(wpc, wb, end);
 		wb_error(wb, error);
-		if (first == 0 && error != -EAGAIN)
+		if (first == 0)
 			first = error;
 		wb_put(wb);
 	}

@@ -244,11 +244,14 @@ int	 xport_write_fault(struct inode *, loff_t pos, size_t len,
  * pages of a block have to go together, also if some are clean.  The memory
  * is mapped, and what is past the end of the file will be cleared.
  *
- * done gets 0, EAGAIN or another positive errno.  EAGAIN means that the data
- * stays dirty: it is past the end of a file somebody is making shorter, or
- * see below.  After other errors its space may be gone, and all that is left
- * to do is to remember the error for the next os_vn_sync(), and to drop the
- * data or treat it as clean.
+ * done gets 0 or a positive errno.  After an error its space may be gone, and
+ * all that is left to do is to remember the error for the next os_vn_sync(),
+ * and to treat the data as clean or drop it.
+ *
+ * Data past the end of the file is not written, and is as good as clean: it is
+ * of a file somebody is making shorter, or zeroes for one that is getting
+ * longer.  That is why xport_size_raise() has to be called while nobody can
+ * write the new data back yet.
  */
 struct xport_wb {
 	loff_t	 pos;
