@@ -19,6 +19,7 @@ KMOD=		xfs
 SRCS=		nb_module.c
 SRCS+=		os_block.c os_mem.c os_misc.c os_rcu.c os_reclaim.c
 SRCS+=		os_sync.c os_thread.c os_vfs.c
+SRCS+=		nb_inode.c nb_vfsops.c nb_vnops.c
 
 # All of port/, and the files of xfs/ that port/files.mk lists.
 .include "${XPORT}/port/files.mk"
@@ -27,7 +28,7 @@ XFS_SRCS=	${XFS_LIBXFS_SRCS} ${XFS_CORE_SRCS}
 SRCS+=		${PORT_SRCS} ${XFS_SRCS}
 .PATH:		${XPORT}/xfs ${XPORT}/xfs/libxfs
 
-.for f in ${PORT_SRCS} ${XFS_SRCS} selftest_mount.c
+.for f in ${PORT_SRCS} ${XFS_SRCS} nb_inode.c selftest_mount.c
 CPPFLAGS.${f}+=	-include ${XPORT}/port/config.h
 .endfor
 # Warnings that Linux does not enable for these, as in ../../../Makefile.

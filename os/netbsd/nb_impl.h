@@ -68,12 +68,20 @@ void	 nb_os_fini(void);
 int	 nb_bdev_attach(struct vnode *vp, bool readonly, struct os_bdev **bp);
 void	 nb_bdev_detach(struct os_bdev *b);
 
+/*
+ * As os_bdev_open, for a vnode that has been looked up already.  Takes over
+ * the reference to it, also when it fails.
+ */
+int	 nb_bdev_open(struct vnode *vp, bool readonly, struct os_bdev **bp);
+struct vnode *nb_bdev_vnode(struct os_bdev *b);
+
 /* As in port/xport.h, whose Linux names would collide with ours. */
 int	 xport_init(void);
 void	 xport_fini(void);
 
 #ifdef XPORT_SELFTEST
-int	 nb_selftest(const char *device);
+/* Of what port/ stands on, and if port is set of that as well. */
+int	 nb_selftest(const char *device, bool port);
 bool	 nb_st_alloc_fails(void);
 void	 nb_st_alloc_count(long bytes);
 unsigned long nb_reclaim_ask(unsigned long want);

@@ -609,7 +609,7 @@ st_misc(void)
 }
 
 int
-nb_selftest(const char *device)
+nb_selftest(const char *device, bool port)
 {
 
 	nb_st_failures = 0;
@@ -622,7 +622,8 @@ nb_selftest(const char *device)
 	st_parallel(st_tls_thread, NULL);
 	st_rcu();
 	st_misc();
-	nb_st_port();
+	if (port)
+		nb_st_port();
 	if (device != NULL)
 		nb_st_block(device);
 	st_reclaim();

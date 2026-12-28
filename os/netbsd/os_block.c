@@ -600,15 +600,18 @@ nb_vnode_close(struct vnode *vp, bool readonly)
 	vput(vp);
 }
 
-int
-os_bdev_open(const char *path, bool readonly, struct os_bdev **bp)
+struct vnode *
+nb_bdev_vnode(struct os_bdev *b)
 {
-	struct vnode *vp;
+
+	return b->vp;
+}
+
+int
+nb_bdev_open(struct vnode *vp, bool readonly, struct os_bdev **bp)
+{
 	int error;
 
-	error = namei_simple_kernel(path, NSM_FOLLOW_NOEMULROOT, &vp);
-	if (error)
-		return error;
 	if (vp->v_type != VBLK) {
 		vrele(vp);
 		return ENOTBLK;
@@ -625,6 +628,18 @@ os_bdev_open(const char *path, bool readonly, struct os_bdev **bp)
 	if (error)
 		nb_vnode_close(vp, readonly);
 	return error;
+}
+
+int
+os_bdev_open(const char *path, bool readonly, struct os_bdev **bp)
+{
+	struct vnode *vp;
+	int error;
+
+	error = namei_simple_kernel(path, NSM_FOLLOW_NOEMULROOT, &vp);
+	if (error)
+		return error;
+	return nb_bdev_open(vp, readonly, bp);
 }
 
 void

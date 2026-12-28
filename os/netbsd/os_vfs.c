@@ -4,10 +4,10 @@
  */
 
 /*
- * The caller's identity, and the place where cached data will be.
+ * The caller's identity, and cached data.
  *
- * No vnodes are attached to inodes yet, see NOTES.md, so port/ has nothing to
- * call the functions for cached data with.
+ * All mounts are read-only for now, so no page is ever dirty and no file
+ * changes its size; see NOTES.md for what it takes to have more.
  */
 
 #include <sys/cdefs.h>
@@ -15,36 +15,51 @@
 #include "nb_impl.h"
 
 #include <sys/kauth.h>
+#include <sys/vnode.h>
+
+#include <uvm/uvm_extern.h>
+
+/* What nb_vfsops.c gave to xport_inode_attach(). */
+static inline struct vnode *
+nb_vnode(struct os_vnode *vn)
+{
+
+	return (struct vnode *)vn;
+}
 
 int
 os_vn_sync(struct os_vnode *vn, int64_t start, int64_t end)
 {
 
-	panic("%s: no vnodes yet", __func__);
+	return 0;
 }
 
 void
 os_vn_discard(struct os_vnode *vn, int64_t start, int64_t end)
 {
 
-	panic("%s: no vnodes yet", __func__);
+	panic("%s: read-only file system", __func__);
 }
 
 int
 os_vn_invalidate(struct os_vnode *vn, int64_t start, int64_t end)
 {
+	struct vnode *vp = nb_vnode(vn);
 
-	panic("%s: no vnodes yet", __func__);
+	/* This unlocks it. */
+	rw_enter(vp->v_uobj.vmobjlock, RW_WRITER);
+	return VOP_PUTPAGES(vp, trunc_page(start),
+	    end == OS_VN_EOF ? 0 : round_page(end),
+	    PGO_CLEANIT | PGO_FREE | PGO_SYNCIO);
 }
 
 void
 os_vn_setsize(struct os_vnode *vn, int64_t size)
 {
 
-	panic("%s: no vnodes yet", __func__);
+	panic("%s: read-only file system", __func__);
 }
 
-/* Without vnodes nothing is cached.  The rest are not asked then. */
 bool
 os_vn_dirty(struct os_vnode *vn)
 {
