@@ -10,9 +10,38 @@ page cache.
 An operating system supplies what is in `os.h`, `os_block.h` and `os_vfs.h`,
 and calls XFS through `xport.h` only. `FILES.md` lists which files of XFS are
 compiled and why the others are not. `os/user/xfsread.c` is the smallest
-complete example.
+complete example, `os/user/vnode.c` and `os/user/cache.c` are one of a system
+with files and a page cache.
 
-Rules, checked by `ci/check-port.sh`:
+## Writing
+
+Space first, blocks later: XFS reserves space when a program writes, and
+chooses blocks when the data is written back. The system keeps the data in
+between. What that asks of it:
+
+- Nothing becomes dirty without a reservation. Writes come through
+  `xport_write()`. A page that is mapped is kept read-only until
+  `xport_write_fault()` has been called for it, and again after each time it was
+  written back, because its blocks may be shared by then.
+- `xport_writeback()` starts transactions, which wait for space in the log and
+  for memory. A thread that frees memory for others must not call it or wait
+  for one that does. It has `xport_writeback_nowait()`, which writes data that
+  goes over its own old blocks and refuses the rest, and it wakes a thread of
+  the system's for what was refused.
+- A piece is done when `done` is called, not when the device says so: blocks
+  that were never written before, or that replace shared ones, are put into the
+  file by a transaction after that.
+- `EAGAIN` from there means that the data is still dirty. Any other error is
+  final, and is to be reported by the next `os_vn_sync()`.
+- `os_vn_next_dirty()` has to find all that is dirty or being written. XFS
+  gives back the space where it finds nothing.
+
+`port/os_vfs.h` has a table of the locks that are held in each call, and
+`port/xport.h` says at each function whether it sleeps and on what.
+
+## Rules
+
+Checked by `ci/check-port.sh`:
 
 - Nothing in `xfs/` or `port/` tests for an operating system or includes one of
   its headers. If the two systems differ, the difference goes into `os.h` as a
