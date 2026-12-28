@@ -111,6 +111,18 @@ xport_fls64(uint64_t x)
 	return x == 0 ? 0 : 64 - __builtin_clzll(x);
 }
 
+/* The number of the lowest bit that is clear, from zero.  There is one. */
+#undef ffz
+#define ffz(x)		__builtin_ctzl(~(unsigned long)(x))
+
+#undef rol32
+#define rol32(x, n)	xport_rol32(x, n)
+static inline uint32_t
+xport_rol32(uint32_t x, unsigned int n)
+{
+	return (x << (n & 31)) | (x >> (-n & 31));
+}
+
 /*
  * The number of bits set.  Not __builtin_popcount, which on many machines is
  * a call into the compiler's library.

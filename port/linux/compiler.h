@@ -46,6 +46,8 @@
 #define __bitwise
 #define __acquires(x)
 #define __releases(x)
+#define __acquire(x)		((void)0)
+#define __release(x)		((void)0)
 #define __must_hold(x)
 #define __acquires_shared(x)
 #define __releases_shared(x)
@@ -70,6 +72,9 @@
 #endif
 
 #define barrier()	__asm__ __volatile__("" : : : "memory")
+
+/* In a loop that waits for another CPU. */
+#define cpu_relax()	os_yield()
 
 #ifdef XPORT_TSAN
 
