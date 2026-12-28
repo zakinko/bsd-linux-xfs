@@ -1,0 +1,55 @@
+# Leave Linux with file systems whose log is not empty, and replay it as a
+# program.  It has to come to what the kernel makes of the same image.
+name: recover
+
+on:
+  push:
+    paths:
+      - 'xfs/**'
+      - 'port/**'
+      - 'os/user/**'
+      - 'Makefile'
+      - '.github/workflows/recover.yml'
+      - '!**.md'
+  workflow_dispatch:
+
+concurrency:
+  group: recover-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default
+          - name: b1k
+            mkfs: -b size=1024
+          - name: new
+            mkfs: -m metadir=1 -n parent=1 -i exchange=1
+          - name: extlog
+            log: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make -s -j"$(nproc)" -k OBJ=obj-san SANITIZE=address,undefined XFS_DEBUG=1
+      - name: Get XFS for the kernel
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -qy install xfsprogs attr dmsetup
+          for m in xfs dm-log-writes; do
+              sudo modprobe $m || sudo apt-get -qy install \
+                  "linux-modules-extra-$(uname -r)" || :
+          done
+          sudo modprobe xfs
+          mkfs.xfs -V
+      - name: Replay
+        run: |
+          sudo LOG=${{ matrix.log }} timeout 2700 sh os/user/tests/crash.sh \
+              obj-san/xfsrw crash 1 24 ${{ matrix.mkfs }}

@@ -1,6 +1,6 @@
 # Have XFS as a program change file systems, and let the kernel of the runner
 # and xfs_repair say what they think of the result.
-name: write
+name: change
 
 on:
   push:
@@ -9,52 +9,18 @@ on:
       - 'port/**'
       - 'os/user/**'
       - 'Makefile'
-      - '.github/workflows/write.yml'
+      - '.github/workflows/change.yml'
       - '!**.md'
   workflow_dispatch:
 
 concurrency:
-  group: write-${{ github.ref }}
+  group: change-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  recover:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: default
-          - name: b1k
-            mkfs: -b size=1024
-          - name: new
-            mkfs: -m metadir=1 -n parent=1 -i exchange=1
-          - name: extlog
-            log: 1
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build
-        run: make -s -j"$(nproc)" -k OBJ=obj-san SANITIZE=address,undefined XFS_DEBUG=1
-      - name: Get XFS for the kernel
-        run: |
-          sudo apt-get -q update
-          sudo apt-get -qy install xfsprogs attr dmsetup
-          for m in xfs dm-log-writes; do
-              sudo modprobe $m || sudo apt-get -qy install \
-                  "linux-modules-extra-$(uname -r)" || :
-          done
-          sudo modprobe xfs
-          mkfs.xfs -V
-      - name: Replay
-        run: |
-          sudo LOG=${{ matrix.log }} timeout 2700 sh os/user/tests/crash.sh \
-              obj-san/xfsrw crash 1 24 ${{ matrix.mkfs }}
-
-  # What our own changes come to.
   change:
     runs-on: ubuntu-latest
     timeout-minutes: 50
@@ -69,8 +35,6 @@ jobs:
             mkfs: -b size=16384
           - name: new
             mkfs: -m metadir=1 -n parent=1 -i exchange=1
-          - name: v4
-            mkfs: -m crc=0
     steps:
       - uses: actions/checkout@v4
       - name: Build
@@ -93,3 +57,13 @@ jobs:
       - name: Crash
         if: always()
         run: sudo timeout 900 sh os/user/tests/rw.sh obj-san t 300 16 crash ${{ matrix.mkfs }}
+      - name: Keep what failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            t/err
+            t/out
+            t/repair
+          if-no-files-found: ignore

@@ -27,7 +27,7 @@ ops=${OPS:-2000}
 bad=0
 mkdir -p "$dir/mnt"
 
-export ASAN_OPTIONS=exitcode=99 UBSAN_OPTIONS=exitcode=99:print_stacktrace=1
+export ASAN_OPTIONS=exitcode=99:fast_unwind_on_fatal=1 UBSAN_OPTIONS=exitcode=99:print_stacktrace=1
 export LSAN_OPTIONS=exitcode=99
 
 fail() {

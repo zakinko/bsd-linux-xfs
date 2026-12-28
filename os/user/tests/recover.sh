@@ -18,7 +18,7 @@ bad=0
 dir=$(mktemp -d "$img.XXXXXX")
 mkdir "$dir/mnt"
 
-export ASAN_OPTIONS=exitcode=99 UBSAN_OPTIONS=exitcode=99
+export ASAN_OPTIONS=exitcode=99:fast_unwind_on_fatal=1 UBSAN_OPTIONS=exitcode=99
 export LSAN_OPTIONS=exitcode=99
 
 fail() {

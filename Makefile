@@ -67,9 +67,13 @@ $(OBJ)/xfs/%.o: xfs/%.c
 	$(Q)$(CC) $(CPPFLAGS) $(CPPFLAGS_XFS) $(CFLAGS) $(WARN_XFS) -c -o $@ $<
 
 ifdef SANITIZE
-# It takes the address of a 32 bit pointer for one of a union with a 64 bit
-# one, and then looks at the 32 bits only.
-$(OBJ)/xfs/libxfs/xfs_btree.o: CFLAGS+= -fno-sanitize=alignment
+# The code for all kinds of B+trees takes the address of a 32 bit pointer or
+# record for that of a union with a 64 bit one, and then looks at the 32 bits
+# only.
+$(OBJ)/xfs/libxfs/%_btree.o: CFLAGS+= -fno-sanitize=alignment
+# It also takes the address of the first member of what a pointer that may be
+# NULL points to.  Really using it ends the program as well.
+$(OBJ)/xfs/%.o: CFLAGS+= -fno-sanitize=null
 endif
 
 # The glue knows what is inside an XFS inode.
