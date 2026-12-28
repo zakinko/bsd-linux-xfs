@@ -12,6 +12,7 @@ import errno
 import fcntl
 import os
 import random
+import stat
 import struct
 import sys
 import time
@@ -171,7 +172,8 @@ class Load:
         os.symlink("t" * self.rnd.randrange(1, 1023), self.name())
 
     def op_mknod(self):
-        os.mkfifo(self.name())
+        # no pipe: the next to open it for writing would wait for ever
+        os.mknod(self.name(), stat.S_IFSOCK | 0o600)
 
     def op_rename(self):
         flags = self.rnd.choice((0, 0, NOREPLACE, EXCHANGE, WHITEOUT))
