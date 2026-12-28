@@ -20,10 +20,11 @@ Q?=		@
 # It also has int64_t as long long everywhere.  Where it is long, which is as
 # large, every format that prints one would be complained about.
 WARN=		-Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare
-NO_FORMAT?=	-Wno-format -Wno-format-security
+NO_FORMAT?=	-Wno-format
 WARN_XFS=	$(WARN) -Wno-pointer-sign -Wno-type-limits \
 		-Wno-address-of-packed-member -Wno-unused-but-set-variable \
-		-Wno-missing-field-initializers $(NO_FORMAT)
+		-Wno-missing-field-initializers $(NO_FORMAT) \
+		-Wno-format-security
 
 CPPFLAGS+=	-I port -I os/user -include port/config.h \
 		-D_FILE_OFFSET_BITS=64
