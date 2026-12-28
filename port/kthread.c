@@ -12,6 +12,7 @@
 #include <linux/completion.h>
 #include <linux/err.h>
 #include <linux/errno.h>
+#include <linux/printk.h>
 #include <linux/slab.h>
 
 struct xport_kthread {

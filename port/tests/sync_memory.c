@@ -12,6 +12,7 @@
 #include <linux/rcupdate.h>
 #include <linux/sched/mm.h>
 #include <linux/shrinker.h>
+#include <linux/printk.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 
@@ -220,6 +221,24 @@ rcu_check(void)
 	kfree_rcu_mightsleep(kmalloc(10, GFP_KERNEL));
 }
 
+/* What only our own formatter knows has to work in kasprintf as well. */
+static void
+format_check(const char *want, const char *fmt, ...)
+{
+	struct va_format vaf;
+	va_list ap;
+	char *s;
+
+	va_start(ap, fmt);
+	vaf.fmt = fmt;
+	vaf.va = &ap;
+	s = kasprintf(GFP_KERNEL, "%pV!", &vaf);
+	va_end(ap);
+	CHECK(s != NULL && strncmp(s, want, strlen(want)) == 0);
+	CHECK(strcmp(s + strlen(want), "!") == 0);
+	kfree(s);
+}
+
 void
 test_memory(void)
 {
@@ -235,9 +254,7 @@ test_memory(void)
 	cache_check();
 	flags_check();
 	failure_check();
-	s = kasprintf(GFP_KERNEL, "%u.%s", 12U, "bitmap");
-	CHECK(s != NULL && strcmp(s, "12.bitmap") == 0);
-	kfree(s);
+	format_check("12.bitmap", "%u.%s", 12U, "bitmap");
 	s = kstrdup("abc", GFP_KERNEL);
 	CHECK(s != NULL && strcmp(s, "abc") == 0);
 	kfree(s);

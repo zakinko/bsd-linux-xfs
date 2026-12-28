@@ -9,6 +9,7 @@
 
 #include "os.h"
 #include <linux/shrinker.h>
+#include <linux/printk.h>
 #include <linux/slab.h>
 #include <linux/sched.h>
 

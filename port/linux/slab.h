@@ -30,7 +30,7 @@ void	 kfree(const void *);
 void	*krealloc(const void *, size_t, gfp_t);
 void	*kmemdup(const void *, size_t, gfp_t);
 char	*kstrdup(const char *, gfp_t);
-char	*kasprintf(gfp_t, const char *, ...) __printf(2, 3);
+char	*kasprintf(gfp_t, const char *, ...);	/* as printk formats */
 
 /* n times size, or a size that cannot be had. */
 static inline size_t

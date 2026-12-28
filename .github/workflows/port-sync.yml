@@ -60,6 +60,22 @@ jobs:
         run: |
           make -C port/tests -f Makefile.sync check DATA=$DATA CC=gcc ROUNDS=3
 
+      - name: Plain, with locks for counters of 64 bits
+        run: |
+          make -C port/tests -f Makefile.sync check DATA=$DATA CC=gcc \
+              CFLAGS=-DXPORT_TEST_ATOMIC64_LOCKS
+
+      # Without libatomic this links only if nothing wants more than the
+      # machine can do at once.
+      - name: PowerPC, 32 bits and big endian
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+              gcc-powerpc-linux-gnu libc6-dev-powerpc-cross qemu-user
+          make -C port/tests -f Makefile.sync sync_test DATA=$DATA \
+              CC=powerpc-linux-gnu-gcc
+          timeout 600 qemu-ppc -L /usr/powerpc-linux-gnu port/tests/sync_test
+
       - name: Address and undefined behaviour
         run: |
           make -C port/tests -f Makefile.sync check DATA=$DATA CC=gcc \
@@ -70,6 +86,11 @@ jobs:
           sudo sysctl vm.mmap_rnd_bits=28
           make -C port/tests -f Makefile.sync check DATA=$DATA CC=clang \
               SAN=-fsanitize=thread
+
+      - name: Threads, with locks for counters of 64 bits
+        run: |
+          make -C port/tests -f Makefile.sync check DATA=$DATA CC=clang \
+              SAN=-fsanitize=thread CFLAGS=-DXPORT_TEST_ATOMIC64_LOCKS
 
   macos:
     runs-on: macos-15

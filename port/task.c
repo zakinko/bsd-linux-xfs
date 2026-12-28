@@ -20,6 +20,7 @@
 #include <linux/sched/mm.h>
 #include <linux/delay.h>
 #include <linux/errno.h>
+#include <linux/printk.h>
 #include <linux/timekeeping.h>
 
 #define NSEC_PER_MSEC	1000000ULL

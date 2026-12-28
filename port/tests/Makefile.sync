@@ -13,14 +13,19 @@ CC=	cc
 SAN=
 ROUNDS=	1
 
+PORT_SRCS=
+include $(PORT)/data.mk
 include $(PORT)/sync.mk
 include $(USER)/user.mk
 
 WARN=	-Wall -Wextra -Werror -Wshadow -Wstrict-prototypes \
 	-Wmissing-prototypes -Wpointer-arith -Wcast-qual -Wwrite-strings \
 	-Wundef
-FLAGS=	-std=gnu11 -O2 -g -fno-strict-aliasing -D_GNU_SOURCE -DXPORT_DEBUG \
-	$(WARN) $(SAN) -I$(USER) -I$(PORT) -I$(DATA)
+COMMON=	-std=gnu11 -O2 -g -fno-strict-aliasing -D_GNU_SOURCE -DXPORT_DEBUG \
+	$(SAN) -I$(USER) -I$(PORT) -I$(DATA)
+FLAGS=	$(COMMON) $(WARN)
+# The files of port/data.mk are written with fewer warnings in mind.
+DFLAGS=	$(COMMON) -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare
 
 TESTS=	sync_block.c sync_locks.c sync_main.c sync_memory.c sync_waits.c \
 	sync_wkq.c
@@ -30,14 +35,16 @@ check: sync_test
 
 sync_test: FORCE
 	set -e; objs=; \
-	for f in $(TESTS) $(PORT_SYNC_SRCS) $(OS_USER_SRCS); do \
-		for d in . $(PORT) $(USER); do \
-			test -f $$d/$$f || continue; \
-			o=sync_$${f%.c}.o; \
-			$(CC) $(FLAGS) $(CFLAGS) -c -o $$o $$d/$$f; \
-			objs="$$objs $$o"; \
-		done; \
-	done; \
+	compile() { \
+		$(CC) $$flags $(CFLAGS) -c -o sync_$${2%.c}.o $$1/$$2; \
+		objs="$$objs sync_$${2%.c}.o"; \
+	}; \
+	flags="$(FLAGS)"; \
+	for f in $(TESTS); do compile . $$f; done; \
+	for f in $(PORT_SYNC_SRCS); do compile $(PORT) $$f; done; \
+	for f in $(OS_USER_SRCS); do compile $(USER) $$f; done; \
+	flags="$(DFLAGS)"; \
+	for f in $(PORT_SRCS); do compile $(PORT) $$f; done; \
 	$(CC) $(SAN) -o sync_test $$objs -lpthread
 
 headers:

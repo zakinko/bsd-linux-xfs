@@ -54,6 +54,7 @@ static void
 atomics_values(void)
 {
 	atomic_t a = ATOMIC_INIT(3);
+	atomic64_t w;
 	refcount_t r;
 	unsigned int u = 5;
 	int old = 7;
@@ -66,6 +67,10 @@ atomics_values(void)
 	CHECK(!atomic_add_unless(&a, 4, 4));
 	CHECK(!atomic_try_cmpxchg(&a, &old, 9) && old == 4);
 	CHECK(atomic_try_cmpxchg(&a, &old, 9) && atomic_read(&a) == 9);
+	atomic64_set(&w, -1);
+	CHECK(atomic64_add_return(1LL << 40, &w) == (1LL << 40) - 1);
+	atomic64_sub(1LL << 40, &w);
+	CHECK(atomic64_read(&w) == -1 && atomic64_inc_return(&w) == 0);
 	CHECK(xchg(&u, 6) == 5 && u == 6);
 	CHECK(cmpxchg(&u, 5, 1) == 6 && u == 6);
 	CHECK(cmpxchg(&u, 6, 1) == 6 && u == 1);
