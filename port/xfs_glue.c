@@ -19,6 +19,7 @@
 #include "xfs_bmap.h"
 #include "xfs_export.h"
 #include "xfs_healthmon.h"
+#include "xfs_icache.h"
 #include "xfs_ioctl.h"
 #include "xfs_iomap.h"
 #include "xport.h"
@@ -90,6 +91,40 @@ xport_writeback_nowait(struct inode *inode, struct xport_wb *wb)
  * xfs_export.c: files by number, for a file server.
  */
 const struct export_operations xfs_export_operations;
+
+/* May the system have this file?  A quota file, for one, is not for it. */
+static int
+glue_check_inode(struct xfs_inode *ip)
+{
+	if (xfs_is_internal_inode(ip))
+		return -ESTALE;
+	if (!xfs_inode_unlinked_incomplete(ip))
+		return 0;
+	return xfs_inode_reload_unlinked(ip);
+}
+
+int
+xport_iget(struct super_block *sb, u64 ino, struct inode **ipp)
+{
+	struct xfs_inode *ip;
+	int error;
+
+	if (ino == 0)
+		return ESTALE;
+	error = xfs_iget(XFS_M(sb), NULL, ino, XFS_IGET_UNTRUSTED, 0, &ip);
+	/* What is not an inode on the disk looks like any of these. */
+	if (error == -EINVAL || error == -ENOENT)
+		return ESTALE;
+	if (error != 0)
+		return xport_errno_out(error);
+	error = glue_check_inode(ip);
+	if (error != 0) {
+		xfs_irele(ip);
+		return xport_errno_out(error);
+	}
+	*ipp = VFS_I(ip);
+	return 0;
+}
 
 /*
  * xfs_ioctl.c

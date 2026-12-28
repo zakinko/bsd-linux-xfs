@@ -1,0 +1,66 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Takes the place of /etc/rc in the guest.  ld0 is the root, ld1 a virtio
+# disk, ld2 one with an XFS image, ld3 an NVMe disk with 4 KB sectors, ld4 a
+# virtio disk with 4 KB sectors, sd0 a SCSI disk with FUA, and sd1 one with
+# 4 KB sectors.  run.sh looks for the lines that begin with "T".
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
+mount -t tmpfs tmpfs /var/shm
+(cd /dev && sh MAKEDEV ld1 ld2 ld3 ld4 sd0 sd1 vnd0 > /dev/null 2>&1)
+sysctl -w ddb.onpanic=0 ddb.tee_msgbuf=1 > /dev/null 2>&1
+echo "T $(uname -v)"
+
+dd if=/dev/zero of=/var/shm/disk bs=1m count=64 2> /dev/null
+vndconfig vnd0 /var/shm/disk || echo "T FAIL vndconfig"
+
+# try DEVICE PORT: PORT says whether to run the tests that need no device.
+try() {
+	if modload -b selftest=true -b port=$2 -s device="$1" /xfs.kmod; then
+		echo "T ok $1"
+	else
+		echo "T FAIL $1"
+		return
+	fi
+	modunload xfs || echo "T FAIL modunload"
+	if ps -axsl | grep '[x]fs'; then
+		echo "T FAIL threads left behind"
+	fi
+}
+
+try /dev/vnd0d true
+for dev in ld1 sd0 sd1 ld3 ld4; do
+	try /dev/${dev}d false
+done
+
+for i in 1 2 3; do
+	if modload -s mount=/dev/ld2d /xfs.kmod; then
+		modunload xfs || echo "T FAIL modunload after mount"
+	else
+		echo "T FAIL mount"
+	fi
+done
+for i in 1 2 3 4 5; do
+	modload /xfs.kmod && modunload xfs || echo "T FAIL reload $i"
+done
+vndconfig -u vnd0
+
+# os_block.c does not discard on disks with sectors above DEV_BSIZE because
+# of dk_discard().  Say so when that is no longer needed.
+changed() {
+	for m in 0 1 2 7 8 9 15; do
+		n=$(dd if=/dev/rsd1d bs=1m skip=$m count=1 2> /dev/null |
+		    tr -d x | wc -c)
+		printf ' %s:%d' $m $n
+	done
+}
+tr '\0' x < /dev/zero | head -c 16777216 > /var/shm/x
+dd if=/var/shm/x of=/dev/rsd1d bs=64k || echo "T FAIL dd to sd1"
+echo "T sd1 before a discard of MB 8, bytes changed in each MB:$(changed)"
+if blkdiscard -v -f 8m -l 1m /dev/rsd1d; then
+	echo "T sd1 after it:$(changed)"
+fi
+
+echo "T end"
+halt -p
