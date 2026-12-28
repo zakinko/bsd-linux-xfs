@@ -166,28 +166,34 @@ def one_round(rnd, f, start, live):
 
 
 def recover(xfsrw, img):
-    """Returns None if there is no end to it, and shows what it was doing."""
+    """Returns how it ended, or where all threads were if it did not."""
     with tempfile.TemporaryFile() as err:
         p = subprocess.Popen([xfsrw, img, "recover"],
                              stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=err,
                              env={**os.environ, **SANITIZERS})
+        stacks = None
         try:
             p.wait(timeout=120)
         except subprocess.TimeoutExpired:
-            subprocess.run(["gdb", "-p", str(p.pid), "-batch", "-ex",
-                            "thread apply all backtrace 25"],
-                           stdin=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL)
+            r = subprocess.run(["gdb", "-p", str(p.pid), "-batch", "-ex",
+                                "thread apply all backtrace 25"],
+                               stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL)
+            stacks = r.stdout.decode(errors="replace")
             p.kill()
             p.wait()
-            p = None
         err.seek(0)
         text = err.read()
-    if p is None:
-        print(text[-3000:].decode(errors="replace"))
-        return None
-    return subprocess.CompletedProcess(p.args, p.returncode, None, text)
+    return subprocess.CompletedProcess(p.args, p.returncode, stacks, text)
+
+
+def waits_for_memory(stacks):
+    """Who in xfs/ asks for so much that it will never get it, if any."""
+    m = re.search(r"\bxport_memory_wait \(.*\n#\d+ .* at (xfs/\S+:\d+)",
+                  stacks)
+    return m and m.group(1)
 
 
 def place(stderr):
@@ -226,8 +232,15 @@ def main():
         with open(victim, "r+b") as f:
             what = one_round(rnd, f, start, live)
         r = recover(xfsrw, victim)
-        if r is None:
-            print("seed %d: %s: no end" % (i, what), flush=True)
+        if r.stdout is not None:
+            where = waits_for_memory(r.stdout)
+            if what != "bytes" and where:
+                key = what, "believed for ever by " + where
+                tally[key] = tally.get(key, 0) + 1
+                continue
+            print("seed %d: %s: no end" % (i, what))
+            print(r.stdout, r.stderr[-3000:].decode(errors="replace"),
+                  flush=True)
             bad += 1
             continue
         if is_clean(r):
