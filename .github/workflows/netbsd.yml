@@ -1,0 +1,71 @@
+name: netbsd
+
+on:
+  push:
+    branches: [main, netbsd]
+    paths:
+      - 'os/netbsd/**'
+      - 'port/**'
+      - 'xfs/**'
+      - '.github/workflows/netbsd.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: netbsd-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  module:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - branch: netbsd-11
+            sets: https://cdn.netbsd.org/pub/NetBSD/NetBSD-11.1/amd64/binary/sets
+          - branch: trunk
+            sets: https://nycdn.netbsd.org/pub/NetBSD-daily/HEAD/latest/amd64/binary/sets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      # The tools and the kernel change with the calendar and with their
+      # configuration, not with the port.
+      - id: key
+        run: echo "month=$(date +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - id: nb
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/nb
+          key: nb-${{ matrix.branch }}-${{ steps.key.outputs.month }}-${{ hashFiles('os/netbsd/ci/XFSTEST', 'os/netbsd/ci/kernel.sh') }}
+      - name: Tools and kernel
+        if: steps.nb.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get -q update && sudo apt-get -qy install zlib1g-dev
+          sh os/netbsd/ci/kernel.sh ${{ matrix.branch }} "$HOME/nb"
+      - if: steps.nb.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/nb
+          key: ${{ steps.nb.outputs.cache-primary-key }}
+      - name: Module
+        run: sh os/netbsd/ci/module.sh "$HOME/nb" "$HOME/out"
+      - name: Self-test
+        run: |
+          sudo apt-get -q update && sudo apt-get -qy install qemu-system-x86 e2fsprogs
+          sudo chmod 666 /dev/kvm
+          mkdir sets
+          for s in base etc rescue; do
+            curl --retry 5 --retry-all-errors -sSfL -o sets/$s.tar.xz ${{ matrix.sets }}/$s.tar.xz
+          done
+          sh os/netbsd/ci/run.sh "$HOME/nb/netbsd" "$HOME/out/xfs.kmod" sets
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-${{ matrix.branch }}
+          path: |
+            console.txt
+            ~/out/xfs.kmod
+          retention-days: 5

@@ -1,0 +1,6 @@
+# The kernel the self-test runs in.
+include "arch/amd64/conf/GENERIC"
+
+options 	DIAGNOSTIC
+options 	DEBUG
+options 	LOCKDEBUG
