@@ -23,7 +23,7 @@ env:
 
 jobs:
   images:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest # as in user.yml, for a mkfs.xfs that is new
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
