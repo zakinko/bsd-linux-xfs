@@ -52,7 +52,7 @@ boot() {
 	n=0
 	while kill -0 $pid 2> /dev/null; do
 		if [ $n -gt "$limit" ] ||
-		    grep -qE 'panic:|fatal .*trap|db\{|root device' console.log
+		    grep -qE 'panic:|fatal .*trap|Stopped in pid|db\{|root device' console.log
 		then
 			sleep 5
 			kill $pid 2> /dev/null || true	# it may have halted

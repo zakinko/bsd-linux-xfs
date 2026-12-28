@@ -30,6 +30,10 @@ of `port/xport.h` and `port/os_vfs.h`.
   into `b_blkno`, where `dk_translate()` expects DEV_BSIZE and divides once
   more.  On a disk with 4 KB sectors a discard would hit an eighth of the
   offset.  `os_block.c` refuses discards on such disks.
+* A kernel thread has 12 KB of stack on amd64 (`arch/amd64/include/param.h`;
+  Linux has 16 KB).  Below it is a page that is not mapped, so running out of
+  it is a page fault and not silent.  KSTACK_CHECK_MAGIC writes to that page;
+  a kernel with that option does not boot.
 * `ld_virtio_vq_done1()` (`dev/pci/ld_virtio.c`) calls `kmem_free()` for a
   finished discard in the hard interrupt.  With DIAGNOSTIC the kernel panics
   in `kern/subr_kmem.c`.  The tests turn discard off for virtio disks.
