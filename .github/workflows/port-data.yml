@@ -49,8 +49,9 @@ jobs:
 
       - run: |
           sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends gcc-multilib \
-              gcc-s390x-linux-gnu gcc-powerpc-linux-gnu qemu-user
+          sudo apt-get install -qy --no-install-recommends \
+              gcc-13-multilib gcc-s390x-linux-gnu \
+              gcc-powerpc-linux-gnu qemu-user
 
       - name: gcc
         run: |
@@ -81,10 +82,13 @@ jobs:
           make -j4 CC=clang SAN=-fsanitize=thread
           timeout 600 ./test-data 5000
 
+      # gcc-multilib, which has <asm> for this, conflicts with the others.
       - name: i386, address and undefined behaviour
+        env:
+          CC: gcc -m32 -idirafter /usr/include/x86_64-linux-gnu
         run: |
-          make clean headers CC='gcc -m32'
-          make -j4 CC='gcc -m32' \
+          make clean headers CC="$CC"
+          make -j4 CC="$CC" \
               SAN='-fsanitize=address,undefined -fno-sanitize-recover=all'
           timeout 300 ./test-data
 
