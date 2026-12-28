@@ -142,7 +142,5 @@ umount /mnt || fail "umount small"
 modunload xfs || fail modunload
 ps -axsl | grep '[x]fs' && fail "threads left behind"
 vmstat -m | grep -i xfs && fail "pools left behind"
-sync
-mount_ext2fs -o update,ro /dev/ld0d / || fail "remount of the root"
 echo "T end"
 halt -p

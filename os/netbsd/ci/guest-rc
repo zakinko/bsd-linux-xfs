@@ -48,14 +48,18 @@ vndconfig -u vnd0
 
 # os_block.c does not discard on disks with sectors above DEV_BSIZE because
 # of dk_discard().  Say so when that is no longer needed.
-tr '\0' x < /dev/zero | head -c 16777216 > /var/shm/x
-dd if=/var/shm/x of=/dev/rsd1d bs=1m 2> /dev/null
-if blkdiscard -f 8m -l 1m /dev/rsd1d; then
-	for m in 0 1 2 8 9; do
+changed() {
+	for m in 0 1 2 7 8 9 15; do
 		n=$(dd if=/dev/rsd1d bs=1m skip=$m count=1 2> /dev/null |
 		    tr -d x | wc -c)
-		echo "T 4k discard of MB 8: MB $m has $n bytes changed"
+		printf ' %s:%d' $m $n
 	done
+}
+tr '\0' x < /dev/zero | head -c 16777216 > /var/shm/x
+dd if=/var/shm/x of=/dev/rsd1d bs=64k || echo "T FAIL dd to sd1"
+echo "T sd1 before a discard of MB 8, bytes changed in each MB:$(changed)"
+if blkdiscard -v -f 8m -l 1m /dev/rsd1d; then
+	echo "T sd1 after it:$(changed)"
 fi
 
 echo "T end"
