@@ -8,6 +8,10 @@
 # sanitizer complain, or go on forever.
 #
 # usage: corrupt_log.py xfsrw image rounds [seed]
+#	 corrupt_log.py xfsrw image length
+#
+# The second makes one log that XFS is known never to finish with, and has the
+# kernel of this machine, which is Linux, try the same.  Needs root.
 #
 # In two of three rounds the checksums of the records are put right again, as
 # somebody would who means harm.  Then the damage is to what the operations in
@@ -19,10 +23,12 @@ import copy
 import os
 import random
 import re
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 from corrupt import SANITIZERS, crc32c, damage, is_clean
 
@@ -132,6 +138,23 @@ def damage_ops(rnd, r):
         r.data[start:start + n] = part
 
 
+def forge_length(f, start, live):
+    """Give the buffer of an inode the length -1."""
+    # not of the last ones, whose transaction may lack its end
+    for r in live[len(live) // 2:]:
+        for at, n in r.ops():
+            # struct xfs_inode_log_format, in the byte order of the machine
+            if n != 56:
+                continue
+            kind, parts = struct.unpack("=HH", r.data[at + 12:at + 16])
+            if kind == 0x123b and 2 <= parts <= 4:
+                r.data[at + 60:at + 64] = b"\xff" * 4
+                f.seek(start + r.at)
+                f.write(r.pack())
+                return True
+    return False
+
+
 def one_round(rnd, f, start, live):
     """Returns what was done."""
     how = rnd.randrange(3)
@@ -213,8 +236,48 @@ def place(stderr):
     return re.sub(r"^.*/(?=(?:xfs|port|os)/)", "", m.group(1))
 
 
+def linux_ends(img):
+    """Does the kernel come to an end with this one?  Says what it did."""
+    where = tempfile.mkdtemp()
+    p = subprocess.Popen(["mount", "-t", "xfs", "-o", "loop,nouuid", img,
+                          where], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        status = p.wait(timeout=120)
+    except subprocess.TimeoutExpired:
+        with open("/proc/%d/stack" % p.pid) as f:
+            print("Linux %s: no end\n%s" % (os.uname().release, f.read()))
+        return False
+    print("Linux %s: mount ends with status %d" % (os.uname().release, status))
+    if status == 0:
+        subprocess.run(["umount", where], check=True)
+    return True
+
+
+def try_length(xfsrw, img, start, live):
+    victim = img + ".length"
+    subprocess.run(["cp", "--sparse=always", img, victim], check=True)
+    with open(victim, "r+b") as f:
+        if not forge_length(f, start, live):
+            sys.exit("no inode in this log")
+    # before we touch it
+    subprocess.run(["cp", "--sparse=always", victim, victim + ".linux"],
+                   check=True)
+    r = recover(xfsrw, victim)
+    if r.stdout is None:
+        print("we end with status %d, %s" % (r.returncode, place(r.stderr)))
+    else:
+        print("we: no end, by %s" % waits_for_memory(r.stdout))
+    linux_ends(victim + ".linux")
+    os.unlink(victim)
+
+
+def stopped(number, frame):
+    sys.exit("stopped by signal %d" % number)
+
+
 def main():
-    xfsrw, img, rounds = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    xfsrw, img, rounds = sys.argv[1], sys.argv[2], sys.argv[3]
     seed = int(sys.argv[4]) if len(sys.argv) > 4 else 1
     victim = img + ".damaged"
     with open(img, "rb") as f:
@@ -225,13 +288,26 @@ def main():
     print("%d records to replay" % len(live), flush=True)
     if not live:
         return
+    if rounds == "length":
+        return try_length(xfsrw, img, start, live)
+    signal.signal(signal.SIGTERM, stopped)
+    rounds = int(rounds)
     tally, bad = {}, 0
+    longest = 0, None
     for i in range(seed, seed + rounds):
         rnd = random.Random(i)
         subprocess.run(["cp", "--sparse=always", img, victim], check=True)
         with open(victim, "r+b") as f:
             what = one_round(rnd, f, start, live)
-        r = recover(xfsrw, victim)
+        began = time.monotonic()
+        try:
+            r = recover(xfsrw, victim)
+        except SystemExit:
+            print("seed %d: %s: stopped after %d seconds" %
+                  (i, what, time.monotonic() - began), flush=True)
+            raise
+        if r.stdout is None:
+            longest = max(longest, (time.monotonic() - began, i))
         if r.stdout is not None:
             where = waits_for_memory(r.stdout)
             if what != "bytes" and where:
@@ -258,7 +334,8 @@ def main():
     os.unlink(victim)
     for (what, came), n in sorted(tally.items()):
         print("%5d %s, %s" % (n, what, came))
-    print("%d of %d rounds failed" % (bad, rounds))
+    print("the longest that ended took %.1f seconds, seed %s" % longest)
+    print("%d of %d rounds failed" % (bad, rounds), flush=True)
     sys.exit(bad != 0)
 
 

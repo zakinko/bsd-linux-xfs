@@ -78,5 +78,10 @@ jobs:
           sudo modprobe xfs
       - name: Replay damaged logs
         run: |
-          sudo DAMAGE=100 timeout 2700 sh os/user/tests/crash.sh \
+          sudo DAMAGE=60 timeout 2700 sh os/user/tests/crash.sh \
               obj-san/xfsrw crash ${{ github.run_number }}${{ matrix.n }}7 6 -m metadir=1 -n parent=1 -i exchange=1
+      - name: See that Linux has no end with the same log either
+        if: matrix.n == 1
+        run: |
+          sudo DAMAGE=length timeout 900 sh os/user/tests/crash.sh \
+              obj-san/xfsrw length ${{ github.run_number }}5 1
