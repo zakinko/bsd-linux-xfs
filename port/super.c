@@ -17,6 +17,7 @@
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 
+#include "data.h"
 #include "xport.h"
 
 static struct file_system_type *xport_fstype;
@@ -50,14 +51,27 @@ unregister_filesystem(struct file_system_type *t)
 int
 xport_init(void)
 {
-	return -xport_module_init();
+	int error;
+
+	xport_data_init();
+	error = xport_bio_start();
+	if (error == 0) {
+		error = xport_module_init();
+		if (error != 0)
+			xport_bio_stop();
+	}
+	if (error != 0)
+		xport_data_fini();
+	return -error;
 }
 
-int
+void
 xport_fini(void)
 {
 	xport_module_exit();
-	return 0;
+	xport_bio_stop();
+	xport_data_fini();
+	os_rcu_barrier();
 }
 
 /*
@@ -214,7 +228,7 @@ super_alloc(struct fs_context *fc)
 	sb->s_bdi = &xs->xs_bdi;
 	sb->s_flags = fc->sb_flags;
 	sb->s_os = fc->mnt;
-	strscpy(sb->s_id, os_bdev_name(fc->bdev), sizeof(sb->s_id));
+	snprintf(sb->s_id, sizeof(sb->s_id), "%s", os_bdev_name(fc->bdev));
 	init_rwsem(&sb->s_umount);
 	spin_lock_init(&sb->s_inode_list_lock);
 	INIT_LIST_HEAD(&sb->s_inodes);

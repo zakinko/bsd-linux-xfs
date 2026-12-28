@@ -8,6 +8,9 @@
 
 #include <linux/types.h>
 
+/* How a structure of xfs_fs.h spells the type of tv_sec. */
+typedef long __kernel_long_t;
+
 typedef int64_t time64_t;
 
 struct timespec64 {
@@ -15,6 +18,9 @@ struct timespec64 {
 	long		tv_nsec;
 };
 
+#ifndef MSEC_PER_SEC
+#define MSEC_PER_SEC	1000L
+#endif
 #ifndef NSEC_PER_SEC
 #define NSEC_PER_SEC	1000000000L
 #endif

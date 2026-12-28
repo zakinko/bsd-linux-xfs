@@ -45,6 +45,7 @@
 #define S_IRWXUGO	0777
 
 /* What s_op and i_op->getattr are asked for, and say they gave. */
+#define STATX_BASIC_STATS	0x07ffU
 #define STATX_MTIME		0x0040U
 #define STATX_CTIME		0x0080U
 #define STATX_BTIME		0x0800U

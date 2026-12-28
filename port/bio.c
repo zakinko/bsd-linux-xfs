@@ -18,6 +18,22 @@
 #include <linux/slab.h>
 #include <linux/workqueue.h>
 
+static struct workqueue_struct *bio_wq;
+
+int
+xport_bio_start(void)
+{
+	bio_wq = alloc_workqueue("xfs-bio", WQ_MEM_RECLAIM | WQ_HIGHPRI, 0);
+	return bio_wq == NULL ? -ENOMEM : 0;
+}
+
+void
+xport_bio_stop(void)
+{
+	destroy_workqueue(bio_wq);
+	bio_wq = NULL;
+}
+
 void
 bio_init(struct bio *bio, struct block_device *bdev, struct bio_vec *vec,
     unsigned short nvecs, blk_opf_t opf)
@@ -249,7 +265,7 @@ bio_preflush_done(struct os_io *io, int error)
 	struct bio *bio = io->arg;
 
 	bio_set_status(bio, error);
-	schedule_work(&bio->bi_work);
+	queue_work(bio_wq, &bio->bi_work);
 }
 
 static void

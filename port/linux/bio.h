@@ -42,7 +42,6 @@ struct bio {
 	blk_status_t		 bi_status;
 	unsigned short		 bi_vcnt;
 	unsigned short		 bi_max_vecs;
-	bool			 bi_onheap;
 	struct bvec_iter	 bi_iter;
 	void			(*bi_end_io)(struct bio *);
 	void			*bi_private;
@@ -99,6 +98,10 @@ bio_add_virt_nofail(struct bio *bio, void *p, unsigned int len)
 #define bio_add_vmalloc(bio, p, len)						\
 	(bio_add_virt(bio, p, len) == (len))
 #define bio_add_vmalloc_chunk(bio, p, len)	bio_add_virt(bio, p, len)
+
+/* For xport_init and xport_fini. */
+int	 xport_bio_start(void);
+void	 xport_bio_stop(void);
 
 /* One piece is enough for any amount of memory. */
 #define bio_max_segs(n)			((void)(n), 1U)

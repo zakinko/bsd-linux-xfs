@@ -14,6 +14,7 @@
  */
 
 #include <linux/atomic.h>
+#include <linux/bitops.h>
 #include <linux/bug.h>
 #include <linux/compiler.h>
 #include <linux/completion.h>
@@ -33,11 +34,12 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/stat.h>
+#include <linux/string.h>
 #include <linux/time64.h>
 #include <linux/uidgid.h>
 #include <linux/uio.h>
 #include <linux/uuid.h>
-#include <linux/wait_bit.h>
+#include <linux/wait.h>
 #include <linux/xarray.h>
 #include <linux/xattr.h>
 #include <asm/page.h>
@@ -54,8 +56,12 @@ struct fs_parameter_spec;
 struct fserror_event;
 struct inode;
 struct iomap;
+struct iov_iter;
+struct kiocb;
+struct kstatfs;
 struct module;
 struct posix_acl;
+struct qc_dqblk;
 struct seq_file;
 struct shrink_control;
 struct super_block;
@@ -126,6 +132,13 @@ struct address_space {
 #define FS_XFLAG_COWEXTSIZE	0x00010000
 #define FS_XFLAG_CASEFOLD	0x00040000
 #define FS_XFLAG_HASATTR	0x80000000
+
+/* A range to discard, in bytes. */
+struct fstrim_range {
+	u64	 start;
+	u64	 len;
+	u64	 minlen;
+};
 
 /*
  * i_state.  I_DIRTY_* are never set: the system knows what it has cached, and
@@ -540,15 +553,39 @@ void	 iput(struct inode *);
  * or hold i_lock.
  */
 #define inode_state_read_once(ip)	READ_ONCE((ip)->i_state)
-#define inode_state_set_raw(ip, f)					\
-	WRITE_ONCE((ip)->i_state, (ip)->i_state | (f))
-#define inode_state_clear_raw(ip, f)					\
-	WRITE_ONCE((ip)->i_state, (ip)->i_state & ~(f))
-#define inode_state_assign_raw(ip, f)	WRITE_ONCE((ip)->i_state, (f))
-#define inode_state_set(ip, f)						\
-	(lockdep_assert_held(&(ip)->i_lock), inode_state_set_raw(ip, f))
-#define inode_state_clear(ip, f)					\
-	(lockdep_assert_held(&(ip)->i_lock), inode_state_clear_raw(ip, f))
+
+static inline void
+inode_state_assign_raw(struct inode *ip, unsigned int flags)
+{
+	WRITE_ONCE(ip->i_state, flags);
+}
+
+static inline void
+inode_state_set_raw(struct inode *ip, unsigned int flags)
+{
+	inode_state_assign_raw(ip, ip->i_state | flags);
+}
+
+static inline void
+inode_state_clear_raw(struct inode *ip, unsigned int flags)
+{
+	inode_state_assign_raw(ip, ip->i_state & ~flags);
+}
+
+static inline void
+inode_state_set(struct inode *ip, unsigned int flags)
+{
+	lockdep_assert_held(&ip->i_lock);
+	inode_state_set_raw(ip, flags);
+}
+
+static inline void
+inode_state_clear(struct inode *ip, unsigned int flags)
+{
+	lockdep_assert_held(&ip->i_lock);
+	inode_state_clear_raw(ip, flags);
+}
+
 #define d_mark_dontcache(ip)		xport_d_mark_dontcache(ip)
 void	 xport_d_mark_dontcache(struct inode *);
 
@@ -625,8 +662,8 @@ int	 generic_remap_file_range_prep(struct file *, loff_t, struct file *,
 #define i_gid_read(ip)		((ip)->i_gid.val)
 #define i_uid_write(ip, u)	((void)((ip)->i_uid.val = (u)))
 #define i_gid_write(ip, g)	((void)((ip)->i_gid.val = (g)))
-#define mapped_fsuid(m, ns)	KUIDT_INIT(os_cred_uid())
-#define mapped_fsgid(m, ns)	KGIDT_INIT(os_cred_gid())
+#define mapped_fsuid(m, ns)	((void)(ns), KUIDT_INIT(os_cred_uid()))
+#define mapped_fsgid(m, ns)	((void)(ns), KGIDT_INIT(os_cred_gid()))
 #define inode_fsuid_set(ip, m)	((void)((ip)->i_uid = mapped_fsuid(m, NULL)))
 
 static inline vfsuid_t
