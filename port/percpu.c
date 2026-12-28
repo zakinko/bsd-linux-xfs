@@ -105,18 +105,24 @@ xport_cpumask_next(unsigned int from, const struct cpumask *m)
 void *
 xport_percpu_alloc(size_t size)
 {
+	size_t stride, *p;
 
-	if (size == 0 || size > SIZE_MAX / 2)
+	if (size == 0 || size > SIZE_MAX / XPORT_NR_CPUS / 2)
 		return NULL;
-	return kzalloc(xport_array_size(XPORT_PERCPU_STRIDE(size), nr_cpu_ids),
-	    GFP_KERNEL);
+	stride = (size + XPORT_CACHE_LINE - 1) & ~(size_t)(XPORT_CACHE_LINE - 1);
+	p = kzalloc(XPORT_CACHE_LINE + stride * nr_cpu_ids, GFP_KERNEL);
+	if (p == NULL)
+		return NULL;
+	*p = stride;
+	return (char *)p + XPORT_CACHE_LINE;
 }
 
 void
 xport_percpu_free(void *p)
 {
 
-	kfree(p);
+	if (p != NULL)
+		kfree((char *)p - XPORT_CACHE_LINE);
 }
 
 /*

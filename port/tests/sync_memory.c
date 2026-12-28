@@ -327,6 +327,8 @@ test_percpu(void)
 
 	shares = alloc_percpu(struct share);
 	CHECK(shares != NULL);
+	/* XFS has a pointer to such things that does not say what they are. */
+	CHECK((void *)per_cpu_ptr(shares, 1) == per_cpu_ptr((void *)shares, 1));
 	memset(&share_mask, 0, sizeof(share_mask));
 	run_threads(NTHREADS, percpu_thread);
 	for_each_cpu(cpu, &share_mask)

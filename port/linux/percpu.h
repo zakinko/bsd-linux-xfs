@@ -11,10 +11,11 @@
 
 /*
  * One object for each CPU, each in cache lines of its own.  The pointer is
- * to that of CPU 0.
+ * to that of CPU 0.  How far they are apart is in the line before it and not
+ * taken from the type, as XFS has one of them behind a void pointer.
  */
-#define XPORT_PERCPU_STRIDE(size)					\
-	(((size) + XPORT_CACHE_LINE - 1) & ~(size_t)(XPORT_CACHE_LINE - 1))
+#define XPORT_PERCPU_STRIDE(p)						\
+	(*(const size_t *)(const void *)((const char *)(p) - XPORT_CACHE_LINE))
 
 void	*xport_percpu_alloc(size_t);
 void	 xport_percpu_free(void *);
@@ -24,7 +25,7 @@ void	 xport_percpu_free(void *);
 
 #define per_cpu_ptr(p, cpu)						\
 	((__typeof__(*(p)) *)(void *)((char *)(p) +			\
-	    (size_t)(cpu) * XPORT_PERCPU_STRIDE(sizeof(*(p)))))
+	    (size_t)(cpu) * XPORT_PERCPU_STRIDE(p)))
 #define this_cpu_ptr(p)		per_cpu_ptr(p, xport_cpu())
 
 #endif /* _PORT_LINUX_PERCPU_H_ */
