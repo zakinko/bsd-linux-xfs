@@ -38,8 +38,15 @@ with_log() {
 	return $status
 }
 
+# Once in a while mount says that an image it has never seen is mounted already.
+# Perhaps the loop device of a removed one, whose inode this is now, goes late.
 try_mount() {
-	mount -o "loop,nouuid$2${logdev:+,logdev=$logdev}" "$1" "$dir/mnt"
+	for i in 1 2 3 4 5; do
+		mount -o "loop,nouuid$2${logdev:+,logdev=$logdev}" "$1" \
+		    "$dir/mnt" && return 0
+		sleep 1
+	done
+	return 1
 }
 
 by_kernel() {
