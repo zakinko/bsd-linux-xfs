@@ -23,7 +23,6 @@
 #define NREADERS	3
 #define NWRITERS	2
 #define ALIVE		0x600dU
-#define ROUNDS		20000
 
 struct obj {
 	struct rhash_head	head;
@@ -98,7 +97,7 @@ tree_writer(void *arg)
 	struct obj *o, *old;
 	int i;
 
-	for (i = 0; i < ROUNDS; i++) {
+	for (i = 0; i < test_rounds; i++) {
 		key = (unsigned long)(test_rand(&rnd) >> (33 +
 		    test_rand(&rnd) % 25));
 		if (key % 1000 == 0)
@@ -159,6 +158,7 @@ tree_reader(void *arg)
 			os_rcu_exit();
 		} while (n > 0);
 		CHECK(stay == NSTAY);
+		sched_yield();
 	}
 	return NULL;
 }
@@ -217,7 +217,7 @@ table_writer(void *arg)
 	int64_t key;
 	int i;
 
-	for (i = 0; i < ROUNDS; i++) {
+	for (i = 0; i < test_rounds; i++) {
 		/* Each has its own to take out, all fight over the rest. */
 		key = 1000 + i * NWRITERS + (int64_t)(uintptr_t)arg;
 		o = new_obj(key);
@@ -249,7 +249,7 @@ table_reader(void *arg)
 	struct obj *o;
 	int64_t key;
 
-	while (!stopped())
+	while (!stopped()) {
 		for (key = 0; key < 1500; key++) {
 			os_rcu_enter();
 			o = table_find(key);
@@ -258,6 +258,8 @@ table_reader(void *arg)
 				check_obj(o, key);
 			os_rcu_exit();
 		}
+		sched_yield();
+	}
 	return NULL;
 }
 
@@ -282,8 +284,8 @@ test_table_threads(void)
 		CHECK(rhashtable_lookup_get_insert_fast(&table,
 		    &new_obj(i)->head, obj_params) == NULL);
 	run_threads(table_reader, table_writer);
-	CHECK(table.nbuckets > 5000);
-	for (i = 0; i < 1000 + ROUNDS * NWRITERS; i++)
+	CHECK(table.nbuckets > test_rounds / 4);
+	for (i = 0; i < 1000 + test_rounds * NWRITERS; i++)
 		table_drop(i);
 	for (i = 0; i < 500; i++)
 		table_drop(1000000 + i);
@@ -303,7 +305,7 @@ stack_writer(void *arg)
 {
 	int i;
 
-	for (i = 0; i < ROUNDS; i++)
+	for (i = 0; i < test_rounds; i++)
 		if (llist_add(&new_obj(i)->stack, &stack))
 			__atomic_fetch_add(&wakeups, 1, __ATOMIC_SEQ_CST);
 	return NULL;
@@ -335,5 +337,5 @@ test_threads(void)
 	init_llist_head(&stack);
 	taken = wakeups = 0;
 	run_threads(stack_reader, stack_writer);
-	CHECK(taken == ROUNDS * NWRITERS && wakeups > 0);
+	CHECK(taken == test_rounds * NWRITERS && wakeups > 0);
 }

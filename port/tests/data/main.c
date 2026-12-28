@@ -7,6 +7,8 @@
 #include "data.h"
 #include "test.h"
 
+int test_rounds = 20000;
+
 static void
 run(const char *name, void (*test)(void))
 {
@@ -22,9 +24,12 @@ run(const char *name, void (*test)(void))
 	fflush(stdout);
 }
 
+/* The argument is how much each thread does, for slow machines. */
 int
-main(void)
+main(int argc, char **argv)
 {
+	if (argc > 1)
+		test_rounds = atoi(argv[1]);
 	test_messages();	/* begins with what comes before the init */
 	xport_data_init();
 	run("messages", test_messages);

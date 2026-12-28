@@ -26,6 +26,8 @@ extern int	test_fail_in;		/* let the n-th from now fail */
 extern long	test_allocated;		/* how many are not freed */
 extern uint64_t	test_uptime;		/* if not 0 */
 
+extern int	test_rounds;		/* how long the threads run */
+
 uint64_t	test_rand(uint64_t *state);
 
 void	test_arith(void);
