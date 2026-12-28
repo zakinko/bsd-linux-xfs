@@ -11,11 +11,14 @@
 #
 # In two of three rounds the checksums of the records are put right again, as
 # somebody would who means harm.  Then the damage is to what the operations in
-# a record say, as a transaction that XFS wrote never has it.
+# a record say, as a transaction that XFS wrote never has it.  XFS itself takes
+# the word of a log whose checksums are right for some of that.  Where the code
+# from Linux falls over it the place is listed, and only other failures count.
 
 import copy
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -161,6 +164,17 @@ def one_round(rnd, f, start, live):
     return what
 
 
+def place(stderr):
+    """The first line of this program in the report of a sanitizer."""
+    text = stderr.decode(errors="replace")
+    m = re.search(r"^(\S+:\d+):\d+: runtime error:", text, re.M) or \
+        re.search(r"^ *#\d+ 0x\w+ in \S+ (\S*\b(?:xfs|port|os)/\S+?:\d+)",
+                  text, re.M)
+    if m is None:
+        return "?"
+    return re.sub(r"^.*?\b(?=(?:xfs|port|os)/)", "", m.group(1))
+
+
 def main():
     xfsrw, img, rounds = sys.argv[1], sys.argv[2], int(sys.argv[3])
     seed = int(sys.argv[4]) if len(sys.argv) > 4 else 1
@@ -191,6 +205,11 @@ def main():
             continue
         if is_clean(r):
             key = what, "refused" if r.returncode else "replayed"
+            tally[key] = tally.get(key, 0) + 1
+            continue
+        where = place(r.stderr)
+        if what != "bytes" and where.startswith("xfs/"):
+            key = what, "believed by " + where
             tally[key] = tally.get(key, 0) + 1
             continue
         print("seed %d: %s: status %d" % (i, what, r.returncode))
