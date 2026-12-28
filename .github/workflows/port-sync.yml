@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# The locks, threads and memory of port/ in userland, under the sanitizers.
+
+name: port-sync
+
+on:
+  push:
+    paths:
+      - '.github/workflows/port-sync.yml'
+      - 'port/*.[ch]'
+      - 'port/sync.mk'
+      - 'port/linux/**'
+      - 'port/tests/*sync*'
+      - 'os/user/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: port-sync-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ASAN_OPTIONS: detect_stack_use_after_return=1
+      UBSAN_OPTIONS: print_stacktrace=1
+      TSAN_OPTIONS: halt_on_error=1 second_deadlock_stack=1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      # Until they are in this branch, the lists and types come from there.
+      - name: Find the other headers
+        run: |
+          if [ -f port/linux/list.h ] && [ -f port/linux/time64.h ]; then
+            echo "DATA=.." >> "$GITHUB_ENV"
+            exit 0
+          fi
+          mkdir -p other
+          for b in data fs; do
+            git fetch -q --depth 1 origin "$b"
+            git archive FETCH_HEAD port/linux | tar -x -C other
+          done
+          mv other/port/linux other/linux
+          echo "DATA=../../other" >> "$GITHUB_ENV"
+
+      - run: sh ci/check-port.sh
+
+      - name: Each header by itself
+        run: make -C port/tests -f Makefile.sync headers DATA=$DATA
+
+      - name: Plain, gcc
+        run: |
+          make -C port/tests -f Makefile.sync check DATA=$DATA CC=gcc ROUNDS=3
+
+      - name: Address and undefined behaviour
+        run: |
+          make -C port/tests -f Makefile.sync check DATA=$DATA CC=gcc \
+              SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
+
+      - name: Threads
+        run: |
+          sudo sysctl vm.mmap_rnd_bits=28
+          make -C port/tests -f Makefile.sync check DATA=$DATA CC=clang \
+              SAN=-fsanitize=thread
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find the other headers
+        run: |
+          if [ -f port/linux/list.h ] && [ -f port/linux/time64.h ]; then
+            echo "DATA=.." >> "$GITHUB_ENV"
+            exit 0
+          fi
+          mkdir -p other
+          for b in data fs; do
+            git fetch -q --depth 1 origin "$b"
+            git archive FETCH_HEAD port/linux | tar -x -C other
+          done
+          mv other/port/linux other/linux
+          echo "DATA=../../other" >> "$GITHUB_ENV"
+      - run: make -C port/tests -f Makefile.sync check DATA=$DATA CC=clang
