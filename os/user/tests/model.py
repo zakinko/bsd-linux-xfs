@@ -246,6 +246,7 @@ class Thread:
 
     def add(self, path, d, name, node):
         d.names[name] = node
+        d.mtime = None
         if node.kind == "d":
             d.nlink += 1
             self.add_dirs(path, node)
@@ -258,6 +259,7 @@ class Thread:
 
     def take(self, path, d, name):
         node = d.names.pop(name)
+        d.mtime = None
         if node.kind == "d":
             d.nlink -= 1
             for p in list(self.dirs):
