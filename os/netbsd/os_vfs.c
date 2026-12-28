@@ -60,6 +60,49 @@ os_vn_setsize(struct os_vnode *vn, int64_t size)
 	panic("%s: read-only file system", __func__);
 }
 
+int
+os_vn_read(struct os_vnode *vn, struct os_uio *uio, int64_t pos, size_t len,
+    size_t *done)
+{
+
+	/* nb_vnops.c reads through ubc_uiomove() and has no use for this. */
+	panic("%s: not used", __func__);
+}
+
+int
+os_vn_write(struct os_vnode *vn, struct os_uio *uio, int64_t pos, size_t len,
+    size_t *done)
+{
+
+	panic("%s: read-only file system", __func__);
+}
+
+int
+os_vn_zero(struct os_vnode *vn, int64_t start, int64_t end)
+{
+
+	panic("%s: read-only file system", __func__);
+}
+
+int
+os_vn_redirty(struct os_vnode *vn, int64_t start, int64_t end)
+{
+
+	panic("%s: read-only file system", __func__);
+}
+
+bool
+os_vn_next_dirty(struct os_vnode *vn, int64_t *start, int64_t *end)
+{
+
+	return false;
+}
+
+void
+os_vn_flush(struct os_vnode *vn)
+{
+}
+
 bool
 os_vn_dirty(struct os_vnode *vn)
 {
