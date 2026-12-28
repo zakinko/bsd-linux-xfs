@@ -37,8 +37,7 @@
 #include <linux/math.h>
 #include <linux/minmax.h>
 
-#include "os_user.h"
-#include "xport.h"
+#include "tool.h"
 
 #define CHUNK		(256 * 1024)
 #define MAXDEPTH	512
@@ -66,79 +65,10 @@ struct namelist {
 };
 
 static uint64_t maxsize = (uint64_t)1 << 40;
-static int errors;
-static uint32_t crctab[256];
 static char *chunk;
 
 static uint64_t *seen;		/* directories; a table of open addressing */
 static size_t nseen, seensize;
-
-static void *
-xmalloc(size_t n)
-{
-	void *p = malloc(n);
-
-	if (p == NULL) {
-		fprintf(stderr, "xfsread: out of memory\n");
-		exit(2);
-	}
-	return p;
-}
-
-/*
- * CRC-32 with the polynomial of ISO 3309, low bit first.
- */
-static void
-crc_init(void)
-{
-	uint32_t c;
-	int i, j;
-
-	for (i = 0; i < 256; i++) {
-		c = i;
-		for (j = 0; j < 8; j++)
-			c = (c >> 1) ^ ((c & 1) ? 0xedb88320U : 0);
-		crctab[i] = c;
-	}
-}
-
-static uint32_t
-crc_update(uint32_t c, const void *data, size_t len)
-{
-	const uint8_t *p = data;
-
-	c = ~c;
-	while (len-- > 0)
-		c = crctab[(c ^ *p++) & 0xff] ^ (c >> 8);
-	return ~c;
-}
-
-/*
- * Output
- */
-static void
-put_name(FILE *f, const char *s, size_t len)
-{
-	unsigned char c;
-
-	while (len-- > 0) {
-		c = *s++;
-		if (c > ' ' && c < 0x7f && c != '\\')
-			putc(c, f);
-		else
-			fprintf(f, "\\%03o", c);
-	}
-}
-
-static void
-complain(const char *what, const char *path, int error)
-{
-	fflush(stdout);
-	fprintf(stderr, "xfsread: %s: ", what);
-	put_name(stderr, path, strlen(path));
-	fprintf(stderr, ": %s\n", strerror(error));
-	errors++;
-}
 
 /*
  * Files.  An open file has an object of the system's attached.
@@ -239,7 +169,7 @@ add_crc(void *data, size_t len, void *arg)
 {
 	uint32_t *c = arg;
 
-	*c = crc_update(*c, data, len);
+	*c = tool_crc(*c, data, len);
 	return 0;
 }
 
@@ -271,17 +201,17 @@ static void
 print_xattr(struct os_vnode *vn, const char *path, const char *name)
 {
 	size_t len = XATTR_SIZE_MAX;
-	char *val = xmalloc(len);
+	char *val = tool_malloc(len);
 	int error;
 
 	error = xport_getxattr(vn->ip, name, val, &len);
 	if (error != 0) {
-		complain(name, path, error);
+		tool_complain(name, path, error);
 	} else {
-		printf("x %zu %08x ", len, crc_update(0, val, len));
-		put_name(stdout, name, strlen(name));
+		printf("x %zu %08x ", len, tool_crc(0, val, len));
+		tool_put_name(stdout, name, strlen(name));
 		putchar(' ');
-		put_name(stdout, path, strlen(path));
+		tool_put_name(stdout, path, strlen(path));
 		putchar('\n');
 	}
 	free(val);
@@ -297,13 +227,13 @@ print_xattrs(struct os_vnode *vn, const char *path)
 	error = xport_listxattr(vn->ip, NULL, &len);
 	if (error != 0 || len == 0) {
 		if (error != 0)
-			complain("listxattr", path, error);
+			tool_complain("listxattr", path, error);
 		return;
 	}
-	names = xmalloc(len);
+	names = tool_malloc(len);
 	error = xport_listxattr(vn->ip, names, &len);
 	if (error != 0)
-		complain("listxattr", path, error);
+		tool_complain("listxattr", path, error);
 	else
 		for (off = 0; off < len; off += strlen(names + off) + 1)
 			print_xattr(vn, path, names + off);
@@ -320,7 +250,7 @@ print_file(struct os_vnode *vn, const char *path, bool contents)
 
 	error = xport_getattr(vn->ip, &st);
 	if (error != 0) {
-		complain("getattr", path, error);
+		tool_complain("getattr", path, error);
 		return;
 	}
 	if (S_ISLNK(st.mode))
@@ -328,7 +258,7 @@ print_file(struct os_vnode *vn, const char *path, bool contents)
 	else if (contents && S_ISREG(st.mode))
 		error = read_file(vn, add_crc, &crc);
 	if (error != 0) {
-		complain("read", path, error);
+		tool_complain("read", path, error);
 		return;
 	}
 
@@ -338,10 +268,10 @@ print_file(struct os_vnode *vn, const char *path, bool contents)
 	    (uint64_t)st.ino, (int64_t)st.size, (uint64_t)st.blocks,
 	    (int64_t)st.mtime.tv_sec, (long)st.mtime.tv_nsec,
 	    MAJOR(st.rdev), MINOR(st.rdev), crc);
-	put_name(stdout, path, strlen(path));
+	tool_put_name(stdout, path, strlen(path));
 	if (target != NULL) {
 		printf(" -> ");
-		put_name(stdout, target, strlen(target));
+		tool_put_name(stdout, target, strlen(target));
 		kfree(target);
 	}
 	putchar('\n');
@@ -362,7 +292,7 @@ add_name(struct dir_context *ctx, const char *str, int len, loff_t pos,
 	if ((len == 1 && str[0] == '.') ||
 	    (len == 2 && str[0] == '.' && str[1] == '.'))
 		return true;
-	n = xmalloc(sizeof(*n) + len + 1);
+	n = tool_malloc(sizeof(*n) + len + 1);
 	n->next = NULL;
 	n->ino = ino;
 	n->len = len;
@@ -422,14 +352,14 @@ walk_entry(struct os_vnode *dir, const char *path, const struct name *n,
 	char *sub;
 	int error;
 
-	sub = xmalloc(len + n->len + 2);
+	sub = tool_malloc(len + n->len + 2);
 	sprintf(sub, "%s%s%s", path, len > 1 ? "/" : "", n->str);
 	error = file_open(dir, n->str, n->len, &vn);
 	if (error != 0) {
-		complain("open", sub, error);
+		tool_complain("open", sub, error);
 	} else {
 		if (vn.ip->i_ino != n->ino)
-			complain("lookup and readdir disagree", sub, EIO);
+			tool_complain("lookup and readdir disagree", sub, EIO);
 		walk(&vn, sub, depth + 1, contents);
 		file_close(&vn);
 	}
@@ -447,7 +377,7 @@ walk(struct os_vnode *vn, const char *path, int depth, bool contents)
 	if (!S_ISDIR(vn->ip->i_mode))
 		return;
 	if (depth > MAXDEPTH || !seen_add(vn->ip->i_ino)) {
-		complain("walk", path, ELOOP);
+		tool_complain("walk", path, ELOOP);
 		return;
 	}
 
@@ -456,7 +386,7 @@ walk(struct os_vnode *vn, const char *path, int depth, bool contents)
 	l.lastp = &l.first;
 	error = xport_readdir(vn->ip, &l.ctx);
 	if (error != 0)
-		complain("readdir", path, error);
+		tool_complain("readdir", path, error);
 	while ((n = l.first) != NULL) {
 		l.first = n->next;
 		walk_entry(vn, path, n, depth, contents);
@@ -500,7 +430,7 @@ do_walk(struct super_block *sb, const char *path, bool contents)
 
 	error = path_open(sb, path, &vn);
 	if (error != 0) {
-		complain("open", path, error);
+		tool_complain("open", path, error);
 		return;
 	}
 	walk(&vn, path, 0, contents);
@@ -515,7 +445,7 @@ do_file(struct super_block *sb, const char *path, bool cat)
 
 	error = path_open(sb, path, &vn);
 	if (error != 0) {
-		complain("open", path, error);
+		tool_complain("open", path, error);
 		return;
 	}
 	if (!cat) {
@@ -524,7 +454,7 @@ do_file(struct super_block *sb, const char *path, bool cat)
 		error = S_ISREG(vn.ip->i_mode) ?
 		    read_file(&vn, write_out, NULL) : EINVAL;
 		if (error != 0)
-			complain("read", path, error);
+			tool_complain("read", path, error);
 	}
 	file_close(&vn);
 }
@@ -553,36 +483,27 @@ usage(void)
 	exit(2);
 }
 
-static void
-check(const char *what, int error)
-{
-	if (error == 0)
-		return;
-	fprintf(stderr, "xfsread: %s: %s\n", what, strerror(error));
-	exit(1);
-}
-
 int
 main(int argc, char **argv)
 {
-	struct xport_mount_args args;
-	struct super_block *sb;
 	struct os_mount mnt;
-	char options[1024] = "";
-	const char *logdev = NULL;
-	bool norecovery = false;
-	int ch;
+	struct tool t;
+	int ch, status;
 
+	tool_name = "xfsread";
+	memset(&t, 0, sizeof(t));
+	t.readonly = true;
+	t.mnt = &mnt;
 	while ((ch = getopt(argc, argv, "l:m:n")) != -1) {
 		switch (ch) {
 		case 'l':
-			logdev = optarg;
+			t.logdev = optarg;
 			break;
 		case 'm':
 			maxsize = strtoull(optarg, NULL, 0);
 			break;
 		case 'n':
-			norecovery = true;
+			t.options = "norecovery";
 			break;
 		default:
 			usage();
@@ -593,35 +514,12 @@ main(int argc, char **argv)
 	if (argc < 2)
 		usage();
 
-	if (snprintf(options, sizeof(options), "%s%s%s",
-	    norecovery ? "norecovery," : "", logdev != NULL ? "logdev=" : "",
-	    logdev != NULL ? logdev : "") >= (int)sizeof(options))
-		check(logdev, ENAMETOOLONG);
-
-	crc_init();
-	chunk = xmalloc(CHUNK);
-	memset(&args, 0, sizeof(args));
-	args.mnt = &mnt;
-	args.options = options;
-	args.dev = 1;
-	args.readonly = true;
-	check(argv[0], os_user_bdev_open(argv[0], true, 512, &args.bdev));
-	check("start", xport_init());
-	check("mount", xport_mount(&args, &sb));
-	if (!run(sb, argc - 1, argv + 1))
+	chunk = tool_malloc(CHUNK);
+	tool_start(&t, argv[0]);
+	if (!run(t.sb, argc - 1, argv + 1))
 		usage();
-	xport_unmount(sb);
-	xport_fini();
-	xport_thread_exit(os_thread_local());	/* what a thread has */
-	os_user_bdev_close(args.bdev);
+	status = tool_stop(&t);
 	free(seen);
 	free(chunk);
-	if (os_user_allocated() != 0) {
-		fprintf(stderr, "xfsread: %zu bytes of memory lost\n",
-		    os_user_allocated());
-		errors++;
-	}
-	if (fflush(stdout) != 0)
-		errors++;
-	return errors != 0;
+	return status;
 }

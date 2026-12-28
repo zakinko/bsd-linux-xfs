@@ -1,0 +1,52 @@
+# Have XFS as a program change file systems, and let the kernel of the runner
+# and xfs_repair say what they think of the result.
+name: write
+
+on:
+  push:
+    paths:
+      - 'xfs/**'
+      - 'port/**'
+      - 'os/user/**'
+      - 'Makefile'
+      - '.github/workflows/write.yml'
+      - '!**.md'
+  workflow_dispatch:
+
+concurrency:
+  group: write-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default
+          - name: b1k
+            mkfs: -b size=1024
+          - name: new
+            mkfs: -m metadir=1 -n parent=1 -i exchange=1
+          - name: extlog
+            log: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make -s -j"$(nproc)" -k OBJ=obj-san SANITIZE=address,undefined XFS_DEBUG=1
+      - name: Get XFS for the kernel
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -qy install xfsprogs attr dmsetup \
+              "linux-modules-extra-$(uname -r)"
+          sudo modprobe xfs
+          mkfs.xfs -V
+      - name: Replay
+        run: |
+          sudo LOG=${{ matrix.log }} sh os/user/tests/crash.sh \
+              obj-san/xfsrw crash 1 24 ${{ matrix.mkfs }}

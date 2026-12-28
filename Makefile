@@ -4,7 +4,7 @@
 #
 # Build XFS as a program, for tests.  GNU make.
 #
-#	make				obj/xfsread
+#	make				obj/xfsread and obj/xfsrw
 #	make SANITIZE=address,undefined
 #	make XFS_DEBUG=1		with the assertions of XFS
 #	make Q=			show the commands
@@ -46,17 +46,20 @@ LIBXFS_OBJS=	$(XFS_LIBXFS_SRCS:%.c=$(OBJ)/xfs/libxfs/%.o)
 CORE_OBJS=	$(XFS_CORE_SRCS:%.c=$(OBJ)/xfs/%.o)
 PORT_OBJS=	$(patsubst %.c,$(OBJ)/%.o,$(wildcard port/*.c))
 OS_OBJS=	$(patsubst %.c,$(OBJ)/%.o,$(wildcard os/user/*.c))
-OBJS=		$(LIBXFS_OBJS) $(CORE_OBJS) $(PORT_OBJS) $(OS_OBJS)
+PROGS=		$(OBJ)/xfsread $(OBJ)/xfsrw
+PROG_OBJS=	$(PROGS:$(OBJ)/%=$(OBJ)/os/user/%.o)
+OBJS=		$(LIBXFS_OBJS) $(CORE_OBJS) $(PORT_OBJS) \
+		$(filter-out $(PROG_OBJS),$(OS_OBJS))
 
-all: $(OBJ)/xfsread
+all: $(PROGS)
 
 libxfs: $(LIBXFS_OBJS)
 core: $(CORE_OBJS)
 port: $(PORT_OBJS)
 
-$(OBJ)/xfsread: $(OBJS)
+$(PROGS): $(OBJ)/%: $(OBJ)/os/user/%.o $(OBJS)
 	@echo "  LD $@"
-	$(Q)$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
+	$(Q)$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(OBJ)/xfs/%.o: xfs/%.c
 	@mkdir -p $(@D)
@@ -82,4 +85,4 @@ clean:
 
 .PHONY: all libxfs core port clean
 
--include $(OBJS:.o=.d)
+-include $(OBJS:.o=.d) $(PROG_OBJS:.o=.d)
