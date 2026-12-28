@@ -8,6 +8,7 @@ on:
       - 'port/**'
       - 'xfs/**'
       - '.github/workflows/netbsd.yml'
+      - '!**.md'
   workflow_dispatch:
 
 permissions:

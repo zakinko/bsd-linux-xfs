@@ -11,7 +11,12 @@ dir=$1 rounds=$2
 here=$(cd "$(dirname "$0")" && pwd)
 tests=$here/../../user/tests
 
-sh "$tests/images.sh" "$dir"
+# Linux is now and then not done with a loop device when it hands it out
+# again, and the mount fails with "already mounted".
+sh "$tests/images.sh" "$dir" || {
+	sleep 5
+	sh "$tests/images.sh" "$dir"
+}
 
 cp --sparse=always "$dir/small.img" "$dir/work.img"
 PRISTINE=$dir/small.img PATCHES=$dir/patches \
