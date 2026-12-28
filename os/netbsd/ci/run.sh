@@ -17,12 +17,12 @@ for s in base etc rescue; do
 done
 sudo cp "$here/guest-rc" root/etc/rc
 sudo cp "$module" root/xfs.kmod
-rm -f root.img ld1.img sd0.img ld2.img ld3.img console.log
+rm -f root.img ld1.img sd0.img ld2.img ld3.img ld4.img console.log
 truncate -s 1536M root.img
 sudo mke2fs -q -t ext2 -O none,filetype,sparse_super -I 128 -b 4096 \
     -d root -F root.img
 sudo chmod 666 root.img
-truncate -s 64M ld1.img sd0.img ld3.img
+truncate -s 64M ld1.img sd0.img ld3.img ld4.img
 want=$(sudo sh "$here/image.sh" ld2.img)
 sudo chmod 666 ld2.img
 echo "$want"
@@ -41,7 +41,8 @@ set -- -M q35 -smp 4 -m 1024 -display none -monitor none -no-reboot \
     -device virtio-scsi-pci,addr=11 -device scsi-hd,drive=sd,dpofua=on \
     -drive if=none,id=nv,format=raw,file=ld3.img,discard=unmap \
     -device nvme,serial=xfs,id=nvme0,addr=12 \
-    -device nvme-ns,drive=nv,logical_block_size=4096,physical_block_size=4096
+    -device nvme-ns,drive=nv,logical_block_size=4096,physical_block_size=4096 \
+    $(blk ld4 13 discard=unmap),logical_block_size=4096,physical_block_size=4096
 [ -w /dev/kvm ] && set -- -enable-kvm -cpu host "$@"
 
 touch console.log
