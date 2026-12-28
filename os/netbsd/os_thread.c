@@ -20,33 +20,41 @@
 
 #include <uvm/uvm.h>
 
+/* A function in -current, where modules do not see struct uvm. */
+#ifndef uvm_lwp_is_pagedaemon
+#define uvm_lwp_is_pagedaemon(l)	((l) == uvm.pagedaemon_lwp)
+#endif
+
 static specificdata_key_t nb_tls_key;
+
+/*
+ * The page daemon cannot wait for memory, so its words are here.
+ */
+static struct os_tls nb_tls_pagedaemon;
+
+static void
+nb_tls_done(struct os_tls *tls)
+{
+
+	if (tls->wait != NULL)
+		xport_thread_exit(tls);
+}
 
 static void
 nb_tls_free(void *p)
 {
 	struct os_tls *tls = p;
 
-	if (tls->wait != NULL)
-		xport_thread_exit(tls);
+	nb_tls_done(tls);
 	kmem_free(tls, sizeof(*tls));
 }
 
-/*
- * The page daemon cannot wait for memory, so it gets its words here and not
- * at the first use.
- */
 int
 nb_thread_init(void)
 {
-	int error;
 
-	error = lwp_specific_key_create(&nb_tls_key, nb_tls_free);
-	if (error)
-		return error;
-	lwp_setspecific_by_lwp(uvm.pagedaemon_lwp, nb_tls_key,
-	    kmem_zalloc(sizeof(struct os_tls), KM_SLEEP));
-	return 0;
+	memset(&nb_tls_pagedaemon, 0, sizeof(nb_tls_pagedaemon));
+	return lwp_specific_key_create(&nb_tls_key, nb_tls_free);
 }
 
 /* Calls nb_tls_free for every thread that ever came by. */
@@ -55,6 +63,7 @@ nb_thread_fini(void)
 {
 
 	lwp_specific_key_delete(nb_tls_key);
+	nb_tls_done(&nb_tls_pagedaemon);
 }
 
 struct os_tls *
@@ -68,6 +77,8 @@ os_thread_local(void)
 	tls = lwp_getspecific(nb_tls_key);
 	if (__predict_true(tls != NULL))
 		return tls;
+	if (uvm_lwp_is_pagedaemon(curlwp))
+		return &nb_tls_pagedaemon;
 
 	tls = kmem_zalloc(sizeof(*tls), KM_SLEEP);
 	lwp_setspecific(nb_tls_key, tls);
@@ -121,7 +132,7 @@ bool
 os_thread_is_reclaim(void)
 {
 
-	return curlwp == uvm.pagedaemon_lwp || nb_reclaim_self();
+	return uvm_lwp_is_pagedaemon(curlwp) || nb_reclaim_self();
 }
 
 /*
