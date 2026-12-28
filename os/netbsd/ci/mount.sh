@@ -42,6 +42,7 @@ LINES_SHOWN=400 boot "$kernel" 2400 $(blk root 8 readonly=off) \
 
 for i in $all; do
 	for how in read mmap handle; do
+		: > out/raw
 		debugfs -R "dump /out/$i.$how out/raw" root.img 2> /dev/null
 		LC_ALL=C sort out/raw > out/sorted
 		if cmp -s "$images/$i.img.manifest" out/sorted; then
@@ -51,7 +52,6 @@ for i in $all; do
 			diff "$images/$i.img.manifest" out/sorted | head -10
 			rc=1
 		fi
-		: > out/raw
 	done
 done
 exit $rc

@@ -33,8 +33,8 @@ blk() {
 # scsi UNIT FILE OPTIONS: an image as sd<unit> of the controller scsi0.  What
 # the guest writes to it is lost.
 scsi() {
-	echo "-drive if=none,id=sd$1,format=raw,file=$2,snapshot=on,discard=unmap" \
-	    "-device scsi-hd,drive=sd$1,bus=scsi0.0,scsi-id=$1$3"
+	echo "-drive if=none,id=disk$1,format=raw,file=$2,snapshot=on,discard=unmap" \
+	    "-device scsi-hd,drive=disk$1,bus=scsi0.0,scsi-id=$1$3"
 }
 
 # boot KERNEL SECONDS QEMU-OPTIONS...: leaves console.txt.  Fails unless the
