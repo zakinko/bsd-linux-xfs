@@ -8,6 +8,7 @@
  */
 
 #include <linux/err.h>
+#include <linux/errno.h>
 #include <linux/fs.h>
 #include <linux/kernel.h>
 #include <linux/limits.h>
@@ -47,7 +48,7 @@ xport_lookup(struct inode *dir, const char *name, size_t len,
 	res = dir->i_op->lookup(dir, &d, 0);
 	inode_unlock_shared(dir);
 	if (IS_ERR(res))
-		return -PTR_ERR(res);
+		return xport_errno_out(PTR_ERR(res));
 	if (d.d_inode == NULL)
 		return ENOENT;
 	*ipp = d.d_inode;
@@ -64,7 +65,7 @@ xport_readdir(struct inode *dir, struct dir_context *ctx)
 	inode_lock_shared(dir);
 	error = dir->i_fop->readdir(dir, ctx);
 	inode_unlock_shared(dir);
-	return -error;
+	return xport_errno_out(error);
 }
 
 int
@@ -77,8 +78,8 @@ xport_getattr(struct inode *ip, struct kstat *st)
 	path.mnt = NULL;
 	path.dentry = &d;
 	memset(st, 0, sizeof(*st));
-	return -ip->i_op->getattr(&nop_mnt_idmap, &path, st,
-	    STATX_BASIC_STATS | STATX_BTIME, 0);
+	return xport_errno_out(ip->i_op->getattr(&nop_mnt_idmap, &path, st,
+	    STATX_BASIC_STATS | STATX_BTIME, 0));
 }
 
 int
@@ -94,7 +95,7 @@ xport_readlink(struct inode *ip, char **targetp)
 	memset(&done, 0, sizeof(done));
 	target = ip->i_op->get_link(&d, ip, &done);
 	if (IS_ERR(target))
-		return -PTR_ERR(target);
+		return xport_errno_out(PTR_ERR(target));
 	*targetp = kstrdup(target, GFP_KERNEL);
 	do_delayed_call(&done);
 	return *targetp == NULL ? ENOMEM : 0;
@@ -125,7 +126,7 @@ static int
 xattr_result(ssize_t n, size_t *size)
 {
 	if (n < 0)
-		return -n;
+		return xport_errno_out(n);
 	*size = n;
 	return 0;
 }

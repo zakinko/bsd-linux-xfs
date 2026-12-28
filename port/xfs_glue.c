@@ -69,7 +69,7 @@ xport_read_map(struct inode *ip, loff_t pos, u64 len, struct iomap *map)
 		return EINVAL;
 	error = xfs_read_iomap_next(&it);
 	if (error <= 0)
-		return error == 0 ? EIO : -error;
+		return error == 0 ? EIO : xport_errno_out(error);
 	*map = it.iomap;
 	return 0;
 }
