@@ -51,5 +51,45 @@ jobs:
           mkfs.xfs -V
       - name: Replay
         run: |
-          sudo LOG=${{ matrix.log }} sh os/user/tests/crash.sh \
+          sudo LOG=${{ matrix.log }} timeout 2700 sh os/user/tests/crash.sh \
               obj-san/xfsrw crash 1 24 ${{ matrix.mkfs }}
+
+  # What our own changes come to.
+  change:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default
+          - name: b1k
+            mkfs: -b size=1024
+          - name: b16k
+            mkfs: -b size=16384
+          - name: new
+            mkfs: -m metadir=1 -n parent=1 -i exchange=1
+          - name: v4
+            mkfs: -m crc=0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make -s -j"$(nproc)" -k OBJ=obj-san SANITIZE=address,undefined XFS_DEBUG=1
+      - name: Get XFS for the kernel
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -qy install xfsprogs attr
+          sudo modprobe xfs || sudo apt-get -qy install \
+              "linux-modules-extra-$(uname -r)"
+          sudo modprobe xfs
+      - name: Run
+        run: sudo timeout 600 sh os/user/tests/rw.sh obj-san t 0 5 run ${{ matrix.mkfs }}
+      - name: Full
+        if: always()
+        run: sudo timeout 600 sh os/user/tests/rw.sh obj-san t 100 3 full ${{ matrix.mkfs }}
+      - name: Chaos
+        if: always()
+        run: sudo timeout 600 sh os/user/tests/rw.sh obj-san t 200 3 chaos ${{ matrix.mkfs }}
+      - name: Crash
+        if: always()
+        run: sudo timeout 900 sh os/user/tests/rw.sh obj-san t 300 16 crash ${{ matrix.mkfs }}

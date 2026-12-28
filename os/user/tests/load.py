@@ -31,7 +31,8 @@ libc.renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
 EXPECTED = (errno.ENOENT, errno.EEXIST, errno.EINVAL, errno.ENOTEMPTY,
             errno.EISDIR, errno.ENOTDIR, errno.ENOSPC, errno.EOPNOTSUPP,
             errno.ENOTTY, errno.ENODATA, errno.ELOOP, errno.EXDEV,
-            errno.EPERM, errno.ENXIO, errno.EFBIG, errno.EBUSY)
+            errno.EPERM, errno.ENXIO, errno.EFBIG, errno.EBUSY,
+            errno.ENAMETOOLONG)
 
 
 def check(r):
