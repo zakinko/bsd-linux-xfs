@@ -53,9 +53,9 @@ jobs:
       matrix:
         include:
           - branch: netbsd-11
-            sets: https://cdn.netbsd.org/pub/NetBSD/NetBSD-11.1/amd64/binary/sets
+            sets: NetBSD-daily/netbsd-11/latest/amd64/binary/sets
           - branch: trunk
-            sets: https://nycdn.netbsd.org/pub/NetBSD-daily/HEAD/latest/amd64/binary/sets
+            sets: NetBSD-daily/HEAD/latest/amd64/binary/sets
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -79,17 +79,31 @@ jobs:
         with:
           path: ~/nb
           key: ${{ steps.nb.outputs.cache-primary-key }}
+      - id: sets
+        uses: actions/cache@v4
+        with:
+          path: sets
+          key: sets-${{ matrix.branch }}-${{ steps.key.outputs.month }}
       - name: Sets
+        if: steps.sets.outputs.cache-hit != 'true'
         run: |
-          mkdir sets sysroot
+          mkdir -p sets
           for s in base comp etc rescue; do
-            curl --retry 5 --retry-all-errors -sSfL -o sets/$s.tar.xz ${{ matrix.sets }}/$s.tar.xz
+            for host in nycdn cdn; do
+              curl -m 600 --retry 2 --retry-all-errors -sSfL -o sets/$s.tar.xz \
+                  https://$host.netbsd.org/pub/${{ matrix.sets }}/$s.tar.xz && break
+            done
+            xz -t sets/$s.tar.xz
           done
+      - name: Headers and libraries for the helper
+        run: |
+          mkdir sysroot
           for s in base comp; do
             tar -xJf sets/$s.tar.xz -C sysroot ./lib ./usr/include ./usr/lib || true
           done
           ls sysroot/usr/lib/libutil.a sysroot/usr/include/mntopts.h
       - name: Module
+        id: module
         run: SYSROOT=$PWD/sysroot sh os/netbsd/ci/module.sh "$HOME/nb" "$HOME/out"
       - name: Self-test
         run: |
@@ -101,11 +115,11 @@ jobs:
           cd self
           sh ../os/netbsd/ci/run.sh "$HOME/nb/netbsd" "$HOME/out/xfs.kmod" ../sets
       - uses: actions/download-artifact@v4
-        if: always()
+        if: ${{ !cancelled() && steps.module.outcome == 'success' }}
         with:
           name: images
       - name: Mount
-        if: always()
+        if: ${{ !cancelled() && steps.module.outcome == 'success' }}
         run: |
           mkdir mnt
           sudo tar --zstd -C mnt -xSf img.tar.zst
