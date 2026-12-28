@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# The data structures of port/ on machines of either byte order and either
+# size of long, and under the sanitizers.
+
+name: port-data
+
+on:
+  push:
+    paths:
+      - 'port/bitops.c'
+      - 'port/bug.c'
+      - 'port/crc32c.c'
+      - 'port/data.c'
+      - 'port/div64.c'
+      - 'port/errno.c'
+      - 'port/kstrto.c'
+      - 'port/list_sort.c'
+      - 'port/printk.c'
+      - 'port/radix.c'
+      - 'port/random.c'
+      - 'port/ratelimit.c'
+      - 'port/rbtree.c'
+      - 'port/rhashtable.c'
+      - 'port/sort.c'
+      - 'port/string.c'
+      - 'port/xarray.c'
+      - 'port/xtree.c'
+      - 'port/data.h'
+      - 'port/data.mk'
+      - 'port/os.h'
+      - 'port/printk.h'
+      - 'port/spinlock.c'
+      - 'port/xtree.h'
+      - 'port/asm/**'
+      - 'port/linux/**'
+      - 'port/tests/data/**'
+      - 'ci/check-port.sh'
+      - '.github/workflows/port-data.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: port-data-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      UBSAN_OPTIONS: print_stacktrace=1
+    defaults:
+      run:
+        working-directory: port/tests/data
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            ci
+            port
+
+      # Until the spin locks are in this branch, they come from theirs.
+      - working-directory: .
+        run: |
+          if [ ! -f port/spinlock.c ]; then
+            git fetch -q --depth 1 origin sync
+            git archive FETCH_HEAD port | tar -x --skip-old-files
+          fi
+
+      - working-directory: .
+        run: sh ci/check-port.sh
+
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+              gcc-13-multilib gcc-s390x-linux-gnu \
+              gcc-powerpc-linux-gnu libc6-dev-s390x-cross \
+              libc6-dev-powerpc-cross qemu-user
+
+      - name: gcc
+        run: |
+          make headers
+          make -j4 && timeout 300 ./test-data
+
+      - name: clang
+        run: |
+          make clean headers CC=clang
+          make -j4 CC=clang && timeout 300 ./test-data
+
+      - name: gcc, address and undefined behaviour
+        run: |
+          make clean
+          make -j4 SAN='-fsanitize=address,undefined -fno-sanitize-recover=all'
+          timeout 300 ./test-data
+
+      - name: clang, address and undefined behaviour
+        run: |
+          make clean
+          make -j4 CC=clang \
+              SAN='-fsanitize=address,undefined -fno-sanitize-recover=all'
+          timeout 300 ./test-data
+
+      - name: clang, threads
+        run: |
+          make clean
+          make -j4 CC=clang SAN=-fsanitize=thread
+          timeout 600 ./test-data 5000
+
+      # gcc-multilib, which has <asm> for this, conflicts with the others.
+      - name: i386, address and undefined behaviour
+        env:
+          CC: gcc -m32 -idirafter /usr/include/x86_64-linux-gnu
+        run: |
+          make clean headers CC="$CC"
+          make -j4 CC="$CC" \
+              SAN='-fsanitize=address,undefined -fno-sanitize-recover=all'
+          timeout 300 ./test-data
+
+      - name: s390x, 64 bits and big endian
+        run: |
+          make clean headers CC=s390x-linux-gnu-gcc
+          make -j4 CC=s390x-linux-gnu-gcc
+          timeout 300 qemu-s390x -L /usr/s390x-linux-gnu ./test-data 2000
+
+      - name: powerpc, 32 bits and big endian
+        run: |
+          make clean headers CC=powerpc-linux-gnu-gcc
+          make -j4 CC=powerpc-linux-gnu-gcc
+          timeout 300 qemu-ppc -L /usr/powerpc-linux-gnu ./test-data 2000
