@@ -1,10 +1,10 @@
 # Putting XFS under NetBSD's vnode and page cache layers
 
 Notes of 2026-12-28, from reading the netbsd-11 branch (11.1).  Functions are
-named with their file under `sys/`.  The vnode layer described here does not
-exist yet.  What does is `os_*.c`, and `selftest_mount.c`, which reads an image
-from below that layer.  Names starting with
-`xport_` and `os_vn_` are those of `port/xport.h` and `port/os_vfs.h`.
+named with their file under `sys/`.  What exists is mounting for reading,
+section 7, in `nb_vfsops.c`, `nb_vnops.c` and `nb_inode.c`.  Whatever is said
+about writing is a plan.  Names starting with `xport_` and `os_vn_` are those
+of `port/xport.h` and `port/os_vfs.h`.
 
 ## 1. What os_*.c rests on
 
@@ -30,6 +30,9 @@ from below that layer.  Names starting with
   into `b_blkno`, where `dk_translate()` expects DEV_BSIZE and divides once
   more.  On a disk with 4 KB sectors a discard would hit an eighth of the
   offset.  `os_block.c` refuses discards on such disks.
+* `ld_virtio_vq_done1()` (`dev/pci/ld_virtio.c`) calls `kmem_free()` for a
+  finished discard in the hard interrupt.  With DIAGNOSTIC the kernel panics
+  in `kern/subr_kmem.c`.  The tests turn discard off for virtio disks.
 
 ## 2. Vnode and inode
 
@@ -44,8 +47,8 @@ XFS has its own cache underneath and uses many inodes that have no vnode.
   not finished yet and the last write error.  It lives from `VFS_LOADVNODE()`
   to `VOP_RECLAIM()`.  It cannot be a part of the XFS inode, which may be
   recycled for another file or outlive the vnode.
-* Loading: get the inode through XFS, which may find one that waits for
-  reclaim and revive it, then `xport_inode_attach()`.
+* Loading: get the inode with `xport_iget()`, which may find one that waits
+  for reclaim and revive it, then `xport_inode_attach()`.
 * Lookup, create: XFS returns a referenced inode; `vcache_get()` with its
   number; drop the reference.  The vnode has its own.  `VFS_NEWVNODE()` is
   not needed, and gives nothing here: XFS has to choose the number first.
@@ -221,36 +224,32 @@ Smaller than a page (sparc64 has 8 KB pages, and 1 KB blocks exist):
   unless it is shared; then it costs a needless copy.
 * A write through mmap reserves space for the whole page.
 
-## 7. First step: mount read-only
+## 7. Mounting for reading
 
-`cd9660` is the model (`fs/cd9660/cd9660_vfsops.c`, `cd9660_vnops.c`).
+The headers of the kernel and those of `port/linux` define many of the same
+names, so no file includes both.  `nb_inode.c` is on the side of `port/`; the
+vnode layer calls it, and `xport_*()`, through the plain types of `nb_xfs.h`.
 
-vfsops:
-
-| | |
-|---|---|
-| own | mount, unmount, root, statvfs, vget, loadvnode, fhtovp, vptofh, init, done |
-| nothing to do | start, sync, reinit |
-| genfs | suspendctl, renamelock_enter, renamelock_exit |
-| not supported | quotactl, snapshot, mountroot, fsync; extattrctl is `vfs_stdextattrctl` |
-
-vnodeops for files and directories:
-
-| | |
-|---|---|
-| own | lookup, access, getattr, setattr (EROFS), read, readdir, readlink, inactive, reclaim, bmap, strategy, print, pathconf |
-| genfs | parsepath, accessx, lock, unlock, islocked, getpages, putpages, mmap, seek, poll, kqfilter, fsync, open and close (nothing to do) |
-| erofs or eopnotsupp | everything that writes |
-
-Two more vectors for devices and fifos.  genfs_ops need `gop_size` only.
-
-* `VOP_BMAP()` must answer in DEV_BSIZE units of the data device.  Files on a
-  realtime device need `VOP_STRATEGY()` to choose the device, which it gets
-  from the buf's vnode.
-* Recovery of a dirty log writes even for a read-only mount.  When the device
-  itself is read-only, only `norecovery` works.
+* A mount that is not read-only gives EROFS, a remount EOPNOTSUPP.
+* When `VFS_MOUNT()` fails for a new mount nobody calls `VFS_UNMOUNT()`.  What
+  can fail (`set_statvfs_info()`) therefore comes before the mount itself.
+* `genfs_getpages_read()` sends its bufs to the vnode that `VOP_BMAP()` names,
+  not through `VOP_STRATEGY()`.  Naming the realtime device there is all that
+  its files need.  Inline and unwritten data is a hole to it.
+* `genfs_getpages()` rounds the size of the file up to blocks and pages, which
+  overflows close to 2^63.  `v_size` stops short of that; stat(2) shows the
+  real size.
+* Extended attributes keep their names from Linux with the prefix, as in
+  `ufs/ext2fs`.  "user." is in the USER name space and all others in SYSTEM.
+* ACLs are honoured, through `genfs_can_access_acl_posix1e()`.  The group bits
+  of a file with an ACL are its mask, so without the ACL the owning group could
+  do more than it may.  An ACL that cannot be read denies access.
+* Recovery of a dirty log writes even for a read-only mount.  `os_block.c`
+  opens the device for reading only, so such a mount is refused, except with
+  `norecovery`.
 * Unmount: `vflush()`, which detaches all inodes, then `xport_unmount()`, then
   `os_bdev_close()`.
+* The page daemon only frees clean pages, and nothing here ever dirties one.
 
 ## 8. port/os_vfs.h: can NetBSD do it?
 
