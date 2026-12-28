@@ -51,7 +51,8 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends \
               gcc-13-multilib gcc-s390x-linux-gnu \
-              gcc-powerpc-linux-gnu qemu-user
+              gcc-powerpc-linux-gnu libc6-dev-s390x-cross \
+              libc6-dev-powerpc-cross qemu-user
 
       - name: gcc
         run: |
