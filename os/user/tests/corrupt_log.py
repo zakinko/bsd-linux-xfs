@@ -22,6 +22,7 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 
 from corrupt import SANITIZERS, crc32c, damage, is_clean
 
@@ -164,9 +165,39 @@ def one_round(rnd, f, start, live):
     return what
 
 
+def recover(xfsrw, img):
+    """Returns None if there is no end to it, and shows what it was doing."""
+    with tempfile.TemporaryFile() as err:
+        p = subprocess.Popen([xfsrw, img, "recover"],
+                             stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=err,
+                             env={**os.environ, **SANITIZERS})
+        try:
+            p.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            subprocess.run(["gdb", "-p", str(p.pid), "-batch", "-ex",
+                            "thread apply all backtrace 25"],
+                           stdin=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+            p.kill()
+            p.wait()
+            p = None
+        err.seek(0)
+        text = err.read()
+    if p is None:
+        print(text[-3000:].decode(errors="replace"))
+        return None
+    return subprocess.CompletedProcess(p.args, p.returncode, None, text)
+
+
 def place(stderr):
-    """The first line of this program in the report of a sanitizer."""
+    """The first line of this program in the report of a sanitizer.
+
+    Whoever asks for too much memory is to blame, not the allocator."""
     text = stderr.decode(errors="replace")
+    if "out of memory" in text or "allocation-size-too-big" in text:
+        text = re.sub(r"^ *#\d+ .*\b(?:port/slab|os/user/os_user)\.c:.*$", "",
+                      text, flags=re.M)
     m = re.search(r"^(\S+:\d+):\d+: runtime error:", text, re.M) or \
         re.search(r"^ *#\d+ 0x\w+ in \S+ ((?:\S*/)?(?:xfs|port|os)/\S+?:\d+)",
                   text, re.M)
@@ -185,7 +216,7 @@ def main():
         f.seek(start)
         log = f.read(size)
     live = live_records(log)
-    print("%d records to replay" % len(live))
+    print("%d records to replay" % len(live), flush=True)
     if not live:
         return
     tally, bad = {}, 0
@@ -194,14 +225,9 @@ def main():
         subprocess.run(["cp", "--sparse=always", img, victim], check=True)
         with open(victim, "r+b") as f:
             what = one_round(rnd, f, start, live)
-        try:
-            r = subprocess.run([xfsrw, victim, "recover"], timeout=120,
-                               stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL,
-                               stderr=subprocess.PIPE,
-                               env={**os.environ, **SANITIZERS})
-        except subprocess.TimeoutExpired:
-            print("seed %d: %s: no end" % (i, what))
+        r = recover(xfsrw, victim)
+        if r is None:
+            print("seed %d: %s: no end" % (i, what), flush=True)
             bad += 1
             continue
         if is_clean(r):
