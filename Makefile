@@ -76,8 +76,15 @@ $(OBJ)/xfs/libxfs/%.o: CFLAGS+= -fno-sanitize=alignment
 $(OBJ)/xfs/%.o: CFLAGS+= -fno-sanitize=null
 endif
 
-# The glue knows what is inside an XFS inode.
+# What BSD kernels are built with, and so what port/ has to live with.
+$(OBJ)/port/%.o: CFLAGS+= -Wshadow -Wcast-qual -Wpointer-arith \
+		-Wwrite-strings -Wstrict-prototypes -Wmissing-prototypes \
+		-Wold-style-definition
+# The glue knows what is inside an XFS inode, and includes headers that are not
+# made for that.
 $(OBJ)/port/xfs_glue.o: CPPFLAGS+= $(CPPFLAGS_XFS)
+$(OBJ)/port/xfs_glue.o: WARN+= -Wno-shadow -Wno-cast-qual -Wno-pointer-arith \
+		-Wno-write-strings
 
 $(OBJ)/%.o: %.c
 	@mkdir -p $(@D)

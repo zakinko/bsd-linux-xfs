@@ -223,12 +223,12 @@ static struct iomap_ioend *
 ioend_new(struct iomap_writepage_ctx *wpc, struct iomap_ioend *ioend,
     loff_t pos, u16 flags)
 {
-	bool reserve = ioend->io_reserve;
+	bool of_reserve = ioend->io_reserve;
 	struct iomap *map = &wpc->iomap;
 
 	memset(ioend, 0, offsetof(struct iomap_ioend, io_vecs));
 	INIT_LIST_HEAD(&ioend->io_list);
-	ioend->io_reserve = reserve;
+	ioend->io_reserve = of_reserve;
 	ioend->io_inode = wpc->inode;
 	ioend->io_offset = pos;
 	ioend->io_flags = flags;
