@@ -62,14 +62,6 @@ jobs:
             ci
             port
 
-      # Until the spin locks are in this branch, they come from theirs.
-      - working-directory: .
-        run: |
-          if [ ! -f port/spinlock.c ]; then
-            git fetch -q --depth 1 origin sync
-            git archive FETCH_HEAD port | tar -x --skip-old-files
-          fi
-
       - working-directory: .
         run: sh ci/check-port.sh
 
