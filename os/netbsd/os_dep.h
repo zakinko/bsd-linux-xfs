@@ -50,4 +50,9 @@ typedef struct {
 	void	 *nb_arg;
 } os_thread_t;
 
+/* A kernel with DDB has the names. */
+#ifdef NB_DDB
+#define OS_HAS_SYMBOL
+#endif
+
 #endif /* _OS_NETBSD_OS_DEP_H_ */

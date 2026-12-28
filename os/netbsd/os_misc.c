@@ -12,6 +12,7 @@
 #include "nb_impl.h"
 
 #include <sys/cprng.h>
+#include <sys/ksyms.h>
 #include <sys/syslog.h>
 #include <sys/time.h>
 #include <sys/timevar.h>
@@ -78,6 +79,22 @@ os_backtrace(void)
 	db_stacktrace();
 #endif
 }
+
+#ifdef OS_HAS_SYMBOL
+void
+os_symbol(const void *addr, char *buf, size_t size)
+{
+	const vaddr_t v = (vaddr_t)addr;
+	const char *mod, *name;
+	unsigned long start;
+
+	if (ksyms_getname(&mod, &name, v, KSYMS_PROC | KSYMS_CLOSEST) == 0 &&
+	    ksyms_getval(mod, name, &start, KSYMS_ANY) == 0)
+		snprintf(buf, size, "%s+%#jx", name, (uintmax_t)(v - start));
+	else
+		snprintf(buf, size, "?");
+}
+#endif
 
 int
 nb_os_init(void)
