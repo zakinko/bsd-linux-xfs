@@ -12,8 +12,8 @@ from below that layer.  Names starting with
   SOFTINT_BIO when it is called from a hard interrupt, and otherwise directly
   in the thread of the driver, `vnd` for one.  A completion function may
   therefore run in either and must not sleep in both.
-* Spin locks are not `kmutex_t`.  Linux frees memory with locks in it and
-  initializes them again, and LOCKDEBUG panics at that.  Ours are one word
+* No lock is a `kmutex_t`.  Linux frees memory with locks in it and
+  initializes them again, and LOCKDEBUG panics at that.  Spin locks are a word
   and count in `ci_mtx_count` like those of `kern/kern_mutex.c`.  They block
   IPL_VM, as kmem and pools do.  (A `kmutex_t` below IPL_VM would be adaptive
   and might sleep, which XFS does not expect inside an RCU reader.)

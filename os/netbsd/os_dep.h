@@ -34,17 +34,14 @@ int	vsnprintf(char *, size_t, const char *, va_list) __printflike(3, 0);
 #error "OS_PAGE_SHIFT must come from the makefile"
 #endif
 
-#ifdef _LP64
-#define NB_MUTEX_WORDS	1
-#elif defined(__hppa__)
-#define NB_MUTEX_WORDS	8
-#else
-#define NB_MUTEX_WORDS	2
-#endif
-
-typedef struct { uintptr_t nb_w[NB_MUTEX_WORDS]; } os_mutex_t;
 typedef struct { void *volatile nb_owner; } os_spin_t;	/* a CPU */
 typedef struct { uintptr_t nb_w[3]; } os_cv_t;
+
+typedef struct {
+	void	 *volatile nb_owner;	/* a thread, and NB_WAITERS */
+	os_cv_t	  nb_cv;
+} os_mutex_t;
+
 typedef struct { volatile unsigned int nb_done; } os_once_t;
 
 typedef struct {

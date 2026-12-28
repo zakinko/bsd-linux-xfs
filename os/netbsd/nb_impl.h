@@ -22,7 +22,6 @@
 #include "../../port/os_block.h"
 #include "../../port/os_vfs.h"
 
-CTASSERT(sizeof(kmutex_t) <= sizeof(os_mutex_t));
 CTASSERT(sizeof(kcondvar_t) <= sizeof(os_cv_t));
 
 /*

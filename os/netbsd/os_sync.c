@@ -6,9 +6,9 @@
 /*
  * Locks and condition variables.
  *
- * Spin locks are our own.  Linux has nothing to undo an init, so memory goes
+ * The locks are our own.  Linux has nothing to undo an init, so memory goes
  * back with locks in it, and is used again; a kernel with LOCKDEBUG panics
- * when that happens to a kmutex_t.  They share the count of spin mutexes held
+ * when that happens to a kmutex_t.  Spin locks share the count of spin mutexes held
  * by this CPU with mutex(9), so both kinds may be released in any order, and
  * the scheduler panics if somebody sleeps with one of ours as well.
  *
@@ -21,6 +21,9 @@
  * A condition variable needs a kmutex_t to sleep.  It gets one of a few that
  * are picked by address.  Whoever waits takes it before he gives up the spin
  * lock, and whoever wakes takes it too, so no wakeup falls in between.
+ *
+ * A mutex is a word with its owner, which is all that is touched while nobody
+ * waits, and a condition variable for when somebody does.
  */
 
 #include <sys/cdefs.h>
@@ -32,6 +35,8 @@
 #include <sys/intr.h>
 #include <sys/lock.h>
 
+#define NB_WAITERS	((uintptr_t)1)	/* in the owner of a mutex */
+
 #define NB_NCVLOCK	64		/* a power of two */
 
 /* Spins until the holder must be dead or wait for us; some tens of seconds. */
@@ -40,13 +45,6 @@
 static struct {
 	kmutex_t	 lock;
 } __aligned(COHERENCY_UNIT) nb_cvlock[NB_NCVLOCK];
-
-static inline kmutex_t *
-nb_mutex(os_mutex_t *m)
-{
-
-	return (kmutex_t *)m;
-}
 
 static inline kcondvar_t *
 nb_cv(os_cv_t *cv)
@@ -81,18 +79,60 @@ nb_sync_fini(void)
 		mutex_destroy(&nb_cvlock[i].lock);
 }
 
+static inline struct lwp *
+nb_mutex_owner(os_mutex_t *m)
+{
+	const uintptr_t w = (uintptr_t)atomic_load_relaxed(&m->nb_owner);
+
+	return (struct lwp *)(w & ~NB_WAITERS);
+}
+
 void
 os_mutex_init(os_mutex_t *m, const char *name)
 {
 
-	mutex_init(nb_mutex(m), MUTEX_DEFAULT, IPL_NONE);
+	m->nb_owner = NULL;
+	cv_init(nb_cv(&m->nb_cv), name);
 }
 
 void
 os_mutex_destroy(os_mutex_t *m)
 {
 
-	mutex_destroy(nb_mutex(m));
+	KASSERT(m->nb_owner == NULL);
+	cv_destroy(nb_cv(&m->nb_cv));
+}
+
+bool
+os_mutex_tryenter(os_mutex_t *m)
+{
+
+	if (atomic_cas_ptr(&m->nb_owner, NULL, curlwp) != NULL)
+		return false;
+	membar_acquire();
+	return true;
+}
+
+/*
+ * The mark is made under the lock that os_mutex_exit takes when it sees the
+ * mark, so it cannot go by before we sleep.
+ */
+static void
+nb_mutex_wait(os_mutex_t *m)
+{
+	kmutex_t *lock = nb_cvlock_of(&m->nb_cv);
+	void *owner, *marked;
+
+	mutex_spin_enter(lock);
+	while (!os_mutex_tryenter(m)) {
+		owner = atomic_load_relaxed(&m->nb_owner);
+		if (owner == NULL)
+			continue;
+		marked = (void *)((uintptr_t)owner | NB_WAITERS);
+		if (atomic_cas_ptr(&m->nb_owner, owner, marked) == owner)
+			cv_wait(nb_cv(&m->nb_cv), lock);
+	}
+	mutex_spin_exit(lock);
 }
 
 void
@@ -100,28 +140,37 @@ os_mutex_enter(os_mutex_t *m)
 {
 
 	NB_ASSERT_SLEEPABLE();
-	mutex_enter(nb_mutex(m));
+	KASSERTMSG(!os_mutex_owned(m), "mutex %p is ours already", m);
+	if (!os_mutex_tryenter(m))
+		nb_mutex_wait(m);
 }
 
-bool
-os_mutex_tryenter(os_mutex_t *m)
-{
-
-	return mutex_tryenter(nb_mutex(m)) != 0;
-}
-
+/*
+ * Once there is no owner somebody else may take the mutex and free it, so
+ * that comes last.  Those who wait start over, and mark it again.
+ */
 void
 os_mutex_exit(os_mutex_t *m)
 {
+	kmutex_t *lock;
 
-	mutex_exit(nb_mutex(m));
+	KASSERTMSG(os_mutex_owned(m), "mutex %p is not ours", m);
+	membar_release();
+	if (atomic_cas_ptr(&m->nb_owner, curlwp, NULL) == curlwp)
+		return;
+
+	lock = nb_cvlock_of(&m->nb_cv);
+	mutex_spin_enter(lock);
+	cv_broadcast(nb_cv(&m->nb_cv));
+	atomic_store_release(&m->nb_owner, NULL);
+	mutex_spin_exit(lock);
 }
 
 bool
 os_mutex_owned(os_mutex_t *m)
 {
 
-	return mutex_owned(nb_mutex(m)) != 0;
+	return nb_mutex_owner(m) == curlwp;
 }
 
 /*

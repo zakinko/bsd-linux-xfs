@@ -170,6 +170,7 @@ st_locks(void)
  * has destroyed, and the next user initializes them again.
  */
 struct st_forgotten {
+	os_mutex_t	 mutex;
 	os_spin_t	 spin;
 	os_cv_t		 cv;
 };
@@ -182,6 +183,9 @@ st_forget(void)
 
 	for (i = 0; i < 100; i++) {
 		f = os_alloc(sizeof(*f), 0);
+		os_mutex_init(&f->mutex, "stforget");
+		os_mutex_enter(&f->mutex);
+		os_mutex_exit(&f->mutex);
 		os_spin_init(&f->spin, "stforget");
 		os_cv_init(&f->cv, "stforget");
 		os_spin_enter(&f->spin);
