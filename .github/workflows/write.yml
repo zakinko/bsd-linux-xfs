@@ -42,8 +42,11 @@ jobs:
       - name: Get XFS for the kernel
         run: |
           sudo apt-get -q update
-          sudo apt-get -qy install xfsprogs attr dmsetup \
-              "linux-modules-extra-$(uname -r)"
+          sudo apt-get -qy install xfsprogs attr dmsetup
+          for m in xfs dm-log-writes; do
+              sudo modprobe $m || sudo apt-get -qy install \
+                  "linux-modules-extra-$(uname -r)" || :
+          done
           sudo modprobe xfs
           mkfs.xfs -V
       - name: Replay
