@@ -16,20 +16,29 @@
 #include <linux/atomic.h>
 #include <linux/bug.h>
 #include <linux/compiler.h>
+#include <linux/completion.h>
 #include <linux/dcache.h>
 #include <linux/err.h>
 #include <linux/kdev_t.h>
 #include <linux/list.h>
+#include <linux/llist.h>
 #include <linux/mnt_idmapping.h>
+#include <linux/overflow.h>
+#include <linux/percpu_counter.h>
+#include <linux/radix-tree.h>
+#include <linux/rbtree.h>
 #include <linux/rcupdate.h>
+#include <linux/refcount.h>
 #include <linux/rwsem.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/stat.h>
 #include <linux/time64.h>
 #include <linux/uidgid.h>
+#include <linux/uio.h>
 #include <linux/uuid.h>
 #include <linux/wait_bit.h>
+#include <linux/xarray.h>
 #include <linux/xattr.h>
 #include <asm/page.h>
 #include "os_vfs.h"
@@ -44,6 +53,7 @@ struct fs_context;
 struct fs_parameter_spec;
 struct fserror_event;
 struct inode;
+struct iomap;
 struct module;
 struct posix_acl;
 struct seq_file;
@@ -64,6 +74,12 @@ struct address_space {
 	gfp_t				 gfp_mask;
 	unsigned int			 min_order;
 	bool				 stable_writes;
+
+	/*
+	 * Always 0.  XFS only looks after it has had the data thrown away, or
+	 * when the file is empty.
+	 */
+	unsigned long			 nrpages;
 };
 
 /*
@@ -86,6 +102,30 @@ struct address_space {
 #define IS_PRIVATE(ip)		(((ip)->i_flags & S_PRIVATE) != 0)
 #define IS_I_VERSION(ip)	(((ip)->i_sb->s_flags & SB_I_VERSION) != 0)
 #define IS_DAX(ip)		((void)(ip), false)
+
+/*
+ * Flags of a file as programs get and set them.  XFS never stores these; the
+ * numbers are the ones of Linux's FS_IOC_FSGETXATTR, for a system that passes
+ * them on.
+ */
+#define FS_XFLAG_REALTIME	0x00000001
+#define FS_XFLAG_PREALLOC	0x00000002
+#define FS_XFLAG_IMMUTABLE	0x00000008
+#define FS_XFLAG_APPEND		0x00000010
+#define FS_XFLAG_SYNC		0x00000020
+#define FS_XFLAG_NOATIME	0x00000040
+#define FS_XFLAG_NODUMP		0x00000080
+#define FS_XFLAG_RTINHERIT	0x00000100
+#define FS_XFLAG_PROJINHERIT	0x00000200
+#define FS_XFLAG_NOSYMLINKS	0x00000400
+#define FS_XFLAG_EXTSIZE	0x00000800
+#define FS_XFLAG_EXTSZINHERIT	0x00001000
+#define FS_XFLAG_NODEFRAG	0x00002000
+#define FS_XFLAG_FILESTREAM	0x00004000
+#define FS_XFLAG_DAX		0x00008000
+#define FS_XFLAG_COWEXTSIZE	0x00010000
+#define FS_XFLAG_CASEFOLD	0x00040000
+#define FS_XFLAG_HASATTR	0x80000000
 
 /*
  * i_state.  I_DIRTY_* are never set: the system knows what it has cached, and
@@ -280,6 +320,14 @@ struct file_operations {
 #define FMODE_WRITE	0x2
 #define FMODE_NOCMTIME	0x4
 
+/* f_flags; the numbers are our own. */
+#undef O_SYNC
+#undef O_APPEND
+#undef O_EXCL
+#define O_SYNC		0x1
+#define O_APPEND	0x2
+#define O_EXCL		0x4
+
 struct file {
 	unsigned int		 f_mode;
 	unsigned int		 f_flags;
@@ -293,6 +341,26 @@ file_inode(const struct file *f)
 {
 	return f->f_inode;
 }
+
+/* A new file without a name.  f_path.dentry is the caller's, as above. */
+static inline void
+d_tmpfile(struct file *f, struct inode *ip)
+{
+	ip->i_nlink--;
+	d_instantiate(f->f_path.dentry, ip);
+}
+
+#define finish_open_simple(f, error)	((void)(f), (error))
+
+/* How long data is expected to live.  Only zoned devices make use of it. */
+enum rw_hint {
+	WRITE_LIFE_NOT_SET,
+	WRITE_LIFE_NONE,
+	WRITE_LIFE_SHORT,
+	WRITE_LIFE_MEDIUM,
+	WRITE_LIFE_LONG,
+	WRITE_LIFE_EXTREME
+};
 
 /*
  * Extended attributes
@@ -524,6 +592,27 @@ i_blocksize(const struct inode *ip)
 {
 	return ip->i_sb->s_blocksize;
 }
+
+/*
+ * Checks for operations on two files.  remap_verify_area is about a range by
+ * itself, generic_write_check_limits cuts it to what a file may hold, and
+ * file_remove_privs takes away the set id bits, as a write does.
+ */
+#define remap_verify_area		xport_remap_verify_area
+#define generic_write_check_limits	xport_generic_write_check_limits
+#define file_remove_privs		xport_file_remove_privs
+#define generic_remap_file_range_prep	xport_generic_remap_file_range_prep
+
+int	 remap_verify_area(struct file *, loff_t pos, loff_t len, bool write);
+int	 generic_write_check_limits(struct file *, loff_t pos, loff_t *len);
+int	 file_remove_privs(struct file *);
+
+/* Part of writing files, see linux/iomap.h. */
+int	 generic_remap_file_range_prep(struct file *, loff_t, struct file *,
+	    loff_t, loff_t *, unsigned int);
+
+#define file_start_write(f)	((void)(f))	/* see SB_UNFROZEN */
+#define file_end_write(f)	((void)(f))
 
 #define MAX_LFS_FILESIZE	((loff_t)INT64_MAX)
 #define MAX_RW_COUNT		(INT_MAX & ~(PAGE_SIZE - 1))

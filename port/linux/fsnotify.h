@@ -8,4 +8,7 @@
 
 #include <linux/fs.h>
 
+/* The system tells whoever watches a file by itself. */
+#define fsnotify_modify(f)	((void)(f))
+
 #endif /* _PORT_LINUX_FSNOTIFY_H_ */

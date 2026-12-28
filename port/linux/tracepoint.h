@@ -18,8 +18,11 @@
 #define TP_fast_assign(...)
 #define TP_printk(...)
 
-#define DECLARE_EVENT_CLASS(name, ...)					\
-	struct xport_trace_class_##name
+/*
+ * Some uses are followed by a semicolon and some are not, so these end where
+ * neither makes a difference.
+ */
+#define DECLARE_EVENT_CLASS(name, ...)
 
 #define XPORT_TRACE_EVENT(name, proto)					\
 	static inline void __attribute__((__unused__))			\
@@ -30,15 +33,13 @@
 	trace_##name##_enabled(void)					\
 	{								\
 		return false;						\
-	}								\
-	struct xport_trace_##name
+	}
 
 #define DEFINE_EVENT(class, name, proto, args)				\
 	XPORT_TRACE_EVENT(name, TP_PROTO(proto))
 #define TRACE_EVENT(name, proto, ...)					\
 	XPORT_TRACE_EVENT(name, TP_PROTO(proto))
 
-#define TRACE_DEFINE_ENUM(e)						\
-	struct xport_trace_enum
+#define TRACE_DEFINE_ENUM(e)
 
 #endif /* _PORT_LINUX_TRACEPOINT_H_ */

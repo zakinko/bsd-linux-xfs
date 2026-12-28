@@ -14,4 +14,11 @@ struct dax_holder_operations;
 #define fs_dax_get_by_bdev(bdev, off, holder, ops)	((void)(ops), (struct dax_device *)NULL)
 #define fs_put_dax(dax, holder)				((void)(dax))
 
+#define dax_break_layout_inode(ip, wait)		((void)(ip), (void)(wait), 0)
+#define dax_break_layout(ip, first, last, wait)	((void)(ip), 0)
+#define dax_break_layout_final(ip)		((void)(ip))
+#define dax_file_unshare(ip, pos, len, next)	((void)(ip), -EOPNOTSUPP)
+#define dax_remap_file_range_prep(in, pos_in, out, pos_out, len, flags, next) \
+	((void)(in), -EOPNOTSUPP)
+
 #endif /* _PORT_LINUX_DAX_H_ */

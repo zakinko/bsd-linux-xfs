@@ -24,6 +24,19 @@ file_bdev(const struct file *f)
 	return f->f_bdev;
 }
 
+/*
+ * A file by the number a program has for it.  Only the system could look that
+ * up, and does so before it calls XFS, so here no number is valid.
+ */
+struct fd {
+	struct file	*file;
+};
+
+#define xport_class_fd(n)	((void)(n), (struct fd){ NULL })
+#define CLASS(type, var)	struct type var = xport_class_##type
+#define fd_file(f)		((f).file)
+#define fd_empty(f)		((f).file == NULL)
+
 typedef unsigned int blk_mode_t;
 
 #define sb_open_mode(flags)						\

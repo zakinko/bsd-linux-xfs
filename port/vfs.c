@@ -540,6 +540,57 @@ setattr_copy(const struct mnt_idmap *m, struct inode *ip,
 		inode_set_ctime_to_ts(ip, clamp_time(ip->i_sb, a->ia_ctime));
 }
 
+int
+remap_verify_area(struct file *f, loff_t pos, loff_t len, bool write)
+{
+	if (pos < 0 || len < 0 || len > INT64_MAX - pos)
+		return -EINVAL;
+	return 0;
+}
+
+int
+generic_write_check_limits(struct file *f, loff_t pos, loff_t *len)
+{
+	loff_t limit = file_inode(f)->i_sb->s_maxbytes;
+
+	if (pos >= limit)
+		return -EFBIG;
+	if (*len > limit - pos)
+		*len = limit - pos;
+	return 0;
+}
+
+/* The set group id bit only means that if the group may run the file. */
+static umode_t
+setid_bits(const struct inode *ip)
+{
+	umode_t bits = ip->i_mode & S_ISUID;
+
+	if ((ip->i_mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP))
+		bits |= S_ISGID;
+	return bits;
+}
+
+/* i_rwsem is held for writing. */
+int
+file_remove_privs(struct file *f)
+{
+	struct inode *ip = file_inode(f);
+	umode_t bits = setid_bits(ip);
+	struct dentry d;
+	struct iattr a;
+
+	if (bits == 0 || os_cred_has(OS_PRIV_SETID))
+		return 0;
+	memset(&d, 0, sizeof(d));
+	d.d_inode = ip;
+	d.d_sb = ip->i_sb;
+	memset(&a, 0, sizeof(a));
+	a.ia_valid = ATTR_MODE;
+	a.ia_mode = ip->i_mode & ~bits;
+	return ip->i_op->setattr(&nop_mnt_idmap, &d, &a);
+}
+
 void
 kfree_link(void *p)
 {

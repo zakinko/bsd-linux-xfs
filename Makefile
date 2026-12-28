@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Copyright (c) 2026 Showta Ishizaki <zakinko@snowrabbit.org>
+#
+# Build XFS as a program, for tests.  GNU make.
+#
+#	make				obj/xfsread
+#	make SANITIZE=address,undefined
+#	make XFS_DEBUG=1		with the assertions of XFS
+#	make Q=			show the commands
+
+include port/files.mk
+
+OBJ=		obj
+CC?=		cc
+OPT?=		-O2 -g
+Q?=		@
+
+# xfs/ is written with these in mind; port/ and os/ do without the last two.
+WARN=		-Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare
+WARN_XFS=	$(WARN) -Wno-unused-but-set-variable \
+		-Wno-missing-field-initializers -Wno-override-init
+
+CPPFLAGS+=	-I port -I os/user -include port/config.h
+CPPFLAGS_XFS=	-I xfs -I xfs/libxfs
+CFLAGS+=	-std=gnu11 $(OPT) -fno-strict-aliasing \
+		-fno-delete-null-pointer-checks -fwrapv -MMD -MP
+LDLIBS+=	-lpthread
+
+ifdef SANITIZE
+CFLAGS+=	-fsanitize=$(SANITIZE) -fno-omit-frame-pointer
+LDFLAGS+=	-fsanitize=$(SANITIZE)
+endif
+ifdef XFS_DEBUG
+CPPFLAGS+=	-DXPORT_XFS_DEBUG
+endif
+
+LIBXFS_OBJS=	$(XFS_LIBXFS_SRCS:%.c=$(OBJ)/xfs/libxfs/%.o)
+CORE_OBJS=	$(XFS_CORE_SRCS:%.c=$(OBJ)/xfs/%.o)
+PORT_OBJS=	$(patsubst %.c,$(OBJ)/%.o,$(wildcard port/*.c))
+OS_OBJS=	$(patsubst %.c,$(OBJ)/%.o,$(wildcard os/user/*.c))
+OBJS=		$(LIBXFS_OBJS) $(CORE_OBJS) $(PORT_OBJS) $(OS_OBJS)
+
+all: $(OBJ)/xfsread
+
+libxfs: $(LIBXFS_OBJS)
+core: $(CORE_OBJS)
+port: $(PORT_OBJS)
+
+$(OBJ)/xfsread: $(OBJS)
+	@echo "  LD $@"
+	$(Q)$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
+
+$(OBJ)/xfs/%.o: xfs/%.c
+	@mkdir -p $(@D)
+	@echo "  CC $<"
+	$(Q)$(CC) $(CPPFLAGS) $(CPPFLAGS_XFS) $(CFLAGS) $(WARN_XFS) -c -o $@ $<
+
+# The glue knows what is inside an XFS inode.
+$(OBJ)/port/xfs_glue.o: CPPFLAGS+= $(CPPFLAGS_XFS)
+
+$(OBJ)/%.o: %.c
+	@mkdir -p $(@D)
+	@echo "  CC $<"
+	$(Q)$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -c -o $@ $<
+
+clean:
+	rm -rf $(OBJ)
+
+.PHONY: all libxfs core port clean
+
+-include $(OBJS:.o=.d)
