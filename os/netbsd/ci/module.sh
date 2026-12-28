@@ -12,7 +12,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 
 mkdir -p "$out"
 cd "$here/../module"
-MAKEOBJDIR=$out "$dir"/tools/bin/nbmake-amd64 -j"$(nproc)" \
+"$dir"/tools/bin/nbmake-amd64 -j"$(nproc)" \
     NETBSDSRCDIR="$dir/src" MKCTF=no MKDTRACE=no NB_DEBUG=yes \
-    COPTS="-O2 -g" "$@"
+    MAKEVERBOSE=1 COPTS="-O2 -g" "$@"
+# nbmake-amd64 forgets MAKEOBJDIR, so the objects are here.
+cp xfs.kmod "$out/"
 ls -l "$out/xfs.kmod"
