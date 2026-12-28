@@ -168,11 +168,12 @@ def place(stderr):
     """The first line of this program in the report of a sanitizer."""
     text = stderr.decode(errors="replace")
     m = re.search(r"^(\S+:\d+):\d+: runtime error:", text, re.M) or \
-        re.search(r"^ *#\d+ 0x\w+ in \S+ (\S*\b(?:xfs|port|os)/\S+?:\d+)",
+        re.search(r"^ *#\d+ 0x\w+ in \S+ ((?:\S*/)?(?:xfs|port|os)/\S+?:\d+)",
                   text, re.M)
     if m is None:
         return "?"
-    return re.sub(r"^.*?\b(?=(?:xfs|port|os)/)", "", m.group(1))
+    # The directory above may well be called something-xfs.
+    return re.sub(r"^.*/(?=(?:xfs|port|os)/)", "", m.group(1))
 
 
 def main():
