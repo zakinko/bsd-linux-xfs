@@ -555,7 +555,7 @@ class Thread:
         elif length > 0:
             self.put(dst, doff, bytes(src.data[soff:soff + length]))
 
-    def op_seek(self):
+    def op_seek(self, weight=12):
         path, node = self.pick_file()
         if node is None or node.unknown:
             return

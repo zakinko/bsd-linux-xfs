@@ -293,49 +293,69 @@ iomap_page_mkwrite(struct vm_fault *vmf, iomap_next_t next, void *private)
 /*
  * Holes and data.  Space that was never written counts as a hole unless there
  * is dirty data in the cache for it.
+ *
+ * Data can be written back meanwhile, and is clean once the map says that it
+ * is written.  So the cache has to be asked before the map: asked after it,
+ * it may have nothing dirty for a map that is out of date.
  */
-static loff_t
-seek_in_unwritten(struct os_vnode *vn, loff_t pos, u64 len, bool data)
-{
-	int64_t start = pos, end = pos + len;
+struct dirty_range {
+	int64_t	start;
+	int64_t	end;
+};
 
-	if (vn == NULL || !os_vn_next_dirty(vn, &start, &end))
-		return data ? -1 : pos;
-	if (data)
-		return max_t(int64_t, start, pos);
-	if (start > pos)
-		return pos;
-	return end < pos + (int64_t)len ? end : -1;
+static struct dirty_range
+first_dirty(struct os_vnode *vn, int64_t start, int64_t end)
+{
+	struct dirty_range d = { start, end };
+
+	if (vn == NULL || !os_vn_next_dirty(vn, &d.start, &d.end))
+		d.start = d.end = end;
+	return d;
 }
 
-/* Where in the map what is looked for begins, or -1. */
-static loff_t
-seek_in_map(struct os_vnode *vn, const struct iomap_iter *it, bool data)
+/* Is there data at the start of the map?  *len is how far that goes. */
+static bool
+data_in_map(const struct iomap_iter *it, const struct dirty_range *d, u64 *len)
 {
-	if (it->iomap.type == IOMAP_UNWRITTEN)
-		return seek_in_unwritten(vn, it->pos, iomap_length(it), data);
-	return (it->iomap.type != IOMAP_HOLE) == data ? it->pos : -1;
+
+	*len = iomap_length(it);
+	if (it->iomap.type != IOMAP_UNWRITTEN)
+		return it->iomap.type != IOMAP_HOLE;
+	if (d->start > it->pos) {
+		*len = min_t(u64, *len, d->start - it->pos);
+		return false;
+	}
+	*len = min_t(u64, *len, d->end - it->pos);
+	return true;
 }
 
 static loff_t
 iomap_seek(struct inode *ip, loff_t pos, iomap_next_t next, bool data)
 {
 	loff_t size = i_size_read(ip), found = -1;
+	struct dirty_range dirty;
 	struct iomap_iter it = {
 		.inode	= ip,
 		.pos	= pos,
 		.flags	= IOMAP_REPORT
 	};
 	struct os_vnode *vn;
-	int error;
+	int error = 0;
+	u64 n;
 
 	if (pos < 0 || pos >= size)
 		return -ENXIO;
 	it.len = size - pos;
 	vn = xport_inode_enter(ip);
-	while (found < 0 && (error = next(&it)) > 0) {
-		found = seek_in_map(vn, &it, data);
-		it.processed = iomap_length(&it);
+	while (found < 0) {
+		dirty = first_dirty(vn, pos, size);
+		error = next(&it);
+		if (error <= 0)
+			break;
+		if (data_in_map(&it, &dirty, &n) == data)
+			found = pos;
+		it.processed = n;
+		pos += n;
 	}
 	if (vn != NULL)
 		xport_inode_exit(ip);
