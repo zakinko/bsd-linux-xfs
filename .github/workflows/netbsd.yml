@@ -68,6 +68,6 @@ jobs:
         with:
           name: console-${{ matrix.branch }}
           path: |
-            console.txt
+            console.log
             ~/out/xfs.kmod
           retention-days: 5

@@ -50,10 +50,10 @@ qemu-system-x86_64 "$@" &
 pid=$!
 n=0
 while kill -0 $pid 2> /dev/null; do
-	if [ $n -gt 900 ] || grep -qE 'panic:|fatal .*trap|db\{|root device' console.log
+	if [ $n -gt 600 ] || grep -qE 'panic:|fatal .*trap|db\{|root device' console.log
 	then
 		sleep 5
-		kill $pid
+		kill $pid 2> /dev/null || true	# it may have halted
 		echo "stopped the guest"
 		break
 	fi
@@ -64,6 +64,6 @@ wait $pid || true
 
 tr -d '\r' < console.log > console.txt
 sed -n '/^T /,$p' console.txt | tail -200
-grep -q '^T end' console.txt || { tail -60 console.txt; exit 1; }
+grep -q '^T end' console.txt || { tail -100 console.txt; exit 1; }
 grep -qF "$want" console.txt || { echo "the image reads differently"; exit 1; }
 ! grep -E '^T FAIL|selftest: FAIL|panic|lock error|assertion' console.txt
