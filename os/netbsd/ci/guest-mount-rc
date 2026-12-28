@@ -1,0 +1,146 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Takes the place of /etc/rc in the guest of mount.sh, which says in /extra
+# what is on which disk and compares what comes to be in /out.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
+# without /etc/fstab, mount(8) would ask for "root_device"
+(cd /dev && sh MAKEDEV ld0 > /dev/null 2>&1)
+mount_ext2fs -o update,rw /dev/ld0d / || echo "T FAIL cannot write to the root"
+mount -t tmpfs tmpfs /var/shm
+. /extra/disks
+(cd /dev && sh MAKEDEV sd0 sd1 sd2 sd3 sd4 sd5 sd6 sd7 sd8 sd9 sd10 sd11 \
+    sd12 sd13 sd14 sd15 > /dev/null 2>&1)
+sysctl -w ddb.onpanic=0 ddb.tee_msgbuf=1 > /dev/null 2>&1
+echo "T $(uname -v)"
+
+fail() {
+	echo "T FAIL $*"
+}
+
+xmount() {
+	mount_xfs -o "$1" "$2" "$3"
+}
+
+modload /xfs.kmod || fail modload
+
+for i in $images; do
+	eval "disk=\$disk_$i opts=ro\${opts_$i:-}"
+	xmount "$opts" "/dev/$disk" /mnt || { fail "mount $i"; continue; }
+	manifest /mnt > "/out/$i.read" || fail "$i read"
+	manifest -m /mnt > "/out/$i.mmap" || fail "$i mmap"
+	umount /mnt || fail "umount $i"
+	xmount "$opts" "/dev/$disk" /mnt || fail "second mount $i"
+	manifest -h /mnt > "/out/$i.handle" || fail "$i handles"
+	umount /mnt || fail "second umount $i"
+	echo "T done $i"
+done
+
+echo "T a log to be replayed"
+xmount ro /dev/$disk_dirty /mnt && fail "mounted with a dirty log"
+xmount ro,norecovery /dev/$disk_dirty /mnt || fail "norecovery"
+ls /mnt > /dev/null || fail "ls with norecovery"
+umount /mnt || fail "umount with norecovery"
+xmount rw /dev/$disk_default /mnt && fail "mounted for writing"
+xmount ro,nonsense /dev/$disk_default /mnt && fail "nonsense accepted"
+
+echo "T the rules of a read-only file system"
+xmount ro /dev/$disk_default /mnt || fail "mount default"
+xmount ro /dev/$disk_default /mnt2 && fail "mounted twice"
+modunload xfs 2> /dev/null && fail "unloaded in use"
+touch /mnt/new 2> /dev/null && fail touch
+mkdir /mnt/new 2> /dev/null && fail mkdir
+unlink /mnt/files/one 2> /dev/null && fail unlink
+mv /mnt/files/one /mnt/files/two 2> /dev/null && fail mv
+ln /mnt/files/one /mnt/files/two 2> /dev/null && fail ln
+ln -s x /mnt/files/two 2> /dev/null && fail symlink
+chmod 600 /mnt/files/one 2> /dev/null && fail chmod
+(echo x > /mnt/files/one) 2> /dev/null && fail write
+(cd /mnt/deep/deep/deep && [ "$(/bin/pwd)" = /mnt/deep/deep/deep ] &&
+    cd ../.. && [ "$(/bin/pwd)" = /mnt/deep ]) || fail ".."
+[ "$(cat /mnt/special/relative)" = x ] || fail "symbolic link"
+cp /mnt/files/tail /var/shm/tail && cmp /mnt/files/tail /var/shm/tail ||
+    fail cp
+df /mnt; df -i /mnt
+umount /mnt || fail "umount default"
+
+echo "T access control lists"
+xmount ro /dev/$disk_acl /mnt || fail "mount acl"
+echo 'g2001:*:2001:' >> /etc/group
+for u in 1001 1002 1003; do
+	g=100; [ $u != 1003 ] || g=2001
+	echo "u$u::$u:$g::0:0::/:/bin/sh" >> /etc/master.passwd
+done
+pwd_mkdb -p /etc/master.passwd
+# may USER FILE ANSWER
+may() {
+	if su -m "u$1" -c "cat /mnt/$2" > /dev/null 2>&1; then a=yes; else a=no; fi
+	[ $a = $3 ] || fail "acl: user $1, $2: $a"
+}
+may 1001 user yes;  may 1002 user no;   may 1003 user yes
+may 1001 mask no;   may 1003 mask no
+may 1001 group yes; may 1003 group no
+may 1001 other yes; may 1002 other no
+umount /mnt || fail "umount acl"
+
+echo "T few vnodes and little memory"
+vnodes=$(sysctl -n kern.maxvnodes)
+sysctl -w kern.maxvnodes=1500
+xmount ro /dev/$disk_default /mnt || fail "mount default"
+dd if=/dev/zero of=/var/shm/ballast bs=1m count=600 2> /dev/null
+readers=
+for i in 1 2 3 4; do
+	( flag=; [ $((i % 2)) = 0 ] && flag=-m
+	  for j in 1 2; do
+		manifest $flag /mnt > /out/par.$i || fail "reader $i"
+		cmp /out/par.$i /out/default.read || fail "reader $i differs"
+	  done ) &
+	readers="$readers $!"
+done
+i=0
+while [ $i -lt 30 ]; do
+	xmount ro /dev/$disk_small /mnt2 || fail "mount $i"
+	ls -lR /mnt2/files > /dev/null || fail "ls $i"
+	umount /mnt2 || fail "umount $i"
+	i=$((i + 1))
+done
+wait $readers
+umount /mnt || fail "umount default"
+: > /var/shm/ballast
+sysctl -w kern.maxvnodes=$vnodes
+
+echo "T forced unmount"
+xmount ro /dev/$disk_default /mnt || fail "mount default"
+manifest /mnt > /dev/null 2>&1 &
+sleep 1
+umount /mnt 2> /dev/null && fail "unmounted in use"
+umount -f /mnt || fail "umount -f"
+wait
+
+echo "T damaged images"
+n=1 mounted=0
+while [ $n -le $rounds ]; do
+	if patchdev /dev/r$disk_small /extra/patches $n; then
+		if xmount ro /dev/$disk_small /mnt > /dev/null 2>&1; then
+			mounted=$((mounted + 1))
+			manifest -s 0x20000000 -n 100000 /mnt \
+			    > /dev/null 2>&1
+			umount /mnt || fail "umount, damage $n"
+		fi
+		patchdev -u /dev/r$disk_small /extra/patches $n ||
+		    fail "undo $n"
+	fi
+	[ $((n % 50)) != 0 ] || echo "T round $n, mounted $mounted"
+	n=$((n + 1))
+done
+xmount ro /dev/$disk_small /mnt || fail "small, repaired"
+manifest /mnt > /out/small.after || fail "small after damage"
+cmp /out/small.after /out/small.read || fail "small differs after damage"
+umount /mnt || fail "umount small"
+
+modunload xfs || fail modunload
+ps -axsl | grep '[x]fs' && fail "threads left behind"
+vmstat -m | grep -i xfs && fail "pools left behind"
+echo "T end"
+halt -p

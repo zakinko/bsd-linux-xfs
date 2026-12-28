@@ -1,0 +1,138 @@
+name: netbsd
+
+on:
+  push:
+    branches: [main, netbsd]
+    paths:
+      - 'os/netbsd/**'
+      - 'port/**'
+      - 'xfs/**'
+      - '.github/workflows/netbsd.yml'
+      - '!**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: netbsd-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # ways to damage an image
+  ROUNDS: 300
+
+jobs:
+  images:
+    runs-on: ubuntu-latest # as in user.yml, for a mkfs.xfs that is new
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get XFS for the kernel
+        run: |
+          uname -r
+          sudo apt-get -q update && sudo apt-get -qy install xfsprogs attr acl zstd
+          sudo modprobe xfs ||
+              sudo apt-get -qy install "linux-modules-extra-$(uname -r)"
+          sudo modprobe xfs
+      - name: Make images
+        run: |
+          sudo sh os/netbsd/ci/images.sh "$HOME/img" "$ROUNDS"
+          sudo tar -C "$HOME" -cSf - img | zstd -T0 -q > img.tar.zst
+          ls -l img.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: images
+          path: img.tar.zst
+          compression-level: 0
+          retention-days: 2
+
+  module:
+    needs: images
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - branch: netbsd-11
+            sets: NetBSD-daily/netbsd-11/latest/amd64/binary/sets
+          - branch: trunk
+            sets: NetBSD-daily/HEAD/latest/amd64/binary/sets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      # The tools and the kernel change with the calendar and with their
+      # configuration, not with the port.
+      - id: key
+        run: echo "month=$(date +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - id: nb
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/nb
+          key: nb-${{ matrix.branch }}-${{ steps.key.outputs.month }}-${{ hashFiles('os/netbsd/ci/XFSTEST', 'os/netbsd/ci/kernel.sh') }}
+      - name: Tools and kernel
+        if: steps.nb.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get -q update && sudo apt-get -qy install zlib1g-dev
+          sh os/netbsd/ci/kernel.sh ${{ matrix.branch }} "$HOME/nb"
+      - if: steps.nb.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/nb
+          key: ${{ steps.nb.outputs.cache-primary-key }}
+      - id: sets
+        uses: actions/cache@v4
+        with:
+          path: sets
+          key: sets-${{ matrix.branch }}-${{ steps.key.outputs.month }}
+      - name: Sets
+        if: steps.sets.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p sets
+          for s in base comp etc rescue; do
+            for host in nycdn cdn; do
+              curl -m 600 --retry 2 --retry-all-errors -sSfL -o sets/$s.tar.xz \
+                  https://$host.netbsd.org/pub/${{ matrix.sets }}/$s.tar.xz && break
+            done
+            xz -t sets/$s.tar.xz
+          done
+      - name: Headers and libraries for the helper
+        run: |
+          mkdir sysroot
+          for s in base comp; do
+            tar -xJf sets/$s.tar.xz -C sysroot ./lib ./usr/include ./usr/lib || true
+          done
+          ls sysroot/usr/lib/libutil.a sysroot/usr/include/mntopts.h
+      - name: Module
+        id: module
+        run: SYSROOT=$PWD/sysroot sh os/netbsd/ci/module.sh "$HOME/nb" "$HOME/out"
+      - name: Self-test
+        run: |
+          sudo apt-get -q update && sudo apt-get -qy install qemu-system-x86 e2fsprogs xfsprogs
+          sudo modprobe xfs ||
+              sudo apt-get -qy install "linux-modules-extra-$(uname -r)"
+          sudo chmod 666 /dev/kvm
+          mkdir -p self
+          cd self
+          sh ../os/netbsd/ci/run.sh "$HOME/nb/netbsd" "$HOME/out/xfs.kmod" ../sets
+      - uses: actions/download-artifact@v4
+        if: ${{ !cancelled() && steps.module.outcome == 'success' }}
+        with:
+          name: images
+      - name: Mount
+        if: ${{ !cancelled() && steps.module.outcome == 'success' }}
+        run: |
+          mkdir mnt
+          sudo tar --zstd -C mnt -xSf img.tar.zst
+          cd mnt
+          sudo chown -R "$(id -u)" img
+          sh ../os/netbsd/ci/mount.sh "$HOME/nb/netbsd" "$HOME/out/xfs.kmod" ../sets img "$ROUNDS"
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-${{ matrix.branch }}
+          path: |
+            self/console.log
+            mnt/console.log
+            ~/out/xfs.kmod
+          retention-days: 5
