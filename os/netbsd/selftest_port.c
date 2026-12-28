@@ -13,7 +13,13 @@
 #include "selftest.h"
 
 #include <sys/atomic.h>
+#include <sys/cpu.h>
 #include <sys/kmem.h>
+
+#ifdef NB_DDB
+#include <machine/db_machdep.h>
+#include <ddb/db_interface.h>
+#endif
 
 #include "data.h"
 #include "sync_test.h"
@@ -92,6 +98,77 @@ run_threads(unsigned int n, void (*fn)(unsigned int))
 	kmem_free(jobs, n * sizeof(*jobs));
 }
 
+/*
+ * Someone who tells what our threads are doing when a test takes much longer
+ * than it should.
+ */
+#define ST_PATIENCE	20	/* seconds */
+
+static struct {
+	kmutex_t	  lock;
+	kcondvar_t	  cv;
+	bool		  over;
+	os_thread_t	  thread;
+} st_watch;
+
+static void
+st_show_threads(void)
+{
+	struct lwp *l;
+
+	printf("xfs selftest: this takes long; the threads are\n");
+	mutex_enter(proc0.p_lock);
+	LIST_FOREACH(l, &proc0.p_lwps, l_sibling) {
+		if (l->l_name == NULL || (strncmp(l->l_name, "xfs", 3) != 0 &&
+		    strncmp(l->l_name, "test/", 5) != 0))
+			continue;
+		printf("%s: state %d wchan %p cpu %u\n", l->l_name, l->l_stat,
+		    l->l_wchan, cpu_index(l->l_cpu));
+#ifdef NB_DDB
+		db_stack_trace_print((db_expr_t)(intptr_t)l, true, 12, "a",
+		    printf);
+#endif
+	}
+	mutex_exit(proc0.p_lock);
+}
+
+static void
+st_watch_main(void *arg)
+{
+
+	mutex_enter(&st_watch.lock);
+	while (!st_watch.over) {
+		if (cv_timedwait(&st_watch.cv, &st_watch.lock,
+		    mstohz(ST_PATIENCE * 1000)) != 0)
+			st_show_threads();
+	}
+	mutex_exit(&st_watch.lock);
+}
+
+static void
+st_watch_begin(void)
+{
+
+	mutex_init(&st_watch.lock, MUTEX_DEFAULT, IPL_NONE);
+	cv_init(&st_watch.cv, "xfswatch");
+	st_watch.over = false;
+	CHECK(os_thread_create(&st_watch.thread, st_watch_main, NULL,
+	    "xfswatch") == 0);
+}
+
+static void
+st_watch_end(void)
+{
+
+	mutex_enter(&st_watch.lock);
+	st_watch.over = true;
+	cv_signal(&st_watch.cv);
+	mutex_exit(&st_watch.lock);
+	os_thread_join(&st_watch.thread);
+	cv_destroy(&st_watch.cv);
+	mutex_destroy(&st_watch.lock);
+}
+
 static const struct {
 	const char	 *name;
 	void		(*fn)(void);
@@ -111,7 +188,9 @@ nb_st_port(void)
 
 	xport_data_init();
 	for (i = 0; i < __arraycount(st_port_tests); i++) {
+		st_watch_begin();
 		(*st_port_tests[i].fn)();
+		st_watch_end();
 		printf("xfs selftest: port %s ok\n", st_port_tests[i].name);
 	}
 	xport_data_fini();
