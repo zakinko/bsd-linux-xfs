@@ -157,11 +157,24 @@ void	 os_realtime(int64_t *sec, uint32_t *nsec);
 void	 os_random(void *buf, size_t len);
 
 /*
- * Reporting.  Any context.  level is 0 (emergency) to 7 (debug).
+ * Reporting.  Any context.  level is 0 (emergency) to 7 (debug).  What
+ * os_vlog gets is one whole line, ending in a newline.
  */
 void	 os_vlog(int level, const char *fmt, va_list ap);
 void	 os_panic(const char *fmt, ...) __attribute__((__noreturn__,
 	    __format__(__printf__, 1, 2)));
 void	 os_backtrace(void);
+
+/*
+ * Optional.  os_dep.h may define OS_HAS_CRC32C and supply os_crc32c, if the
+ * system can compute CRC32c faster than port/crc32c.c, and OS_HAS_SYMBOL and
+ * os_symbol, which writes the name of a code address into buf.
+ */
+#ifdef OS_HAS_CRC32C
+uint32_t os_crc32c(uint32_t crc, const void *p, size_t len);
+#endif
+#ifdef OS_HAS_SYMBOL
+void	 os_symbol(const void *addr, char *buf, size_t size);
+#endif
 
 #endif /* _PORT_OS_H_ */

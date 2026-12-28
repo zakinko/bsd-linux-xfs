@@ -30,12 +30,10 @@ xport_udiv64(uint64_t n, uint64_t d, uint64_t *rem)
 		r = hi % (uint32_t)d;
 	}
 	for (i = 31; i >= 0; i--) {
-		/* r < d here; when d is large, r * 2 can lose its top bit. */
-		bool carry = (r >> 63) != 0;
-
+		/* r is never more than n, so no bit is lost here. */
 		r = (r << 1) | ((n >> i) & 1);
 		q <<= 1;
-		if (carry || r >= d) {
+		if (r >= d) {
 			r -= d;
 			q |= 1;
 		}

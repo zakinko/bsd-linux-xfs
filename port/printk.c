@@ -35,16 +35,20 @@ struct spec {
 	int	size;		/* of the argument, in bytes */
 };
 
-/* What %p mixes addresses with; zero until xport_printk_init. */
+/*
+ * What %p mixes addresses with, and whether it is set.  The flag is what
+ * readers synchronise on: not every 32-bit machine has 64-bit atomics.
+ */
 static uint64_t ptr_secret;
+static bool ptr_secret_set;
 
 void
 xport_printk_init(void)
 {
-	uint64_t v;
-
-	os_random(&v, sizeof(v));
-	__atomic_store_n(&ptr_secret, v | 1, __ATOMIC_RELAXED);
+	if (__atomic_load_n(&ptr_secret_set, __ATOMIC_ACQUIRE))
+		return;
+	os_random(&ptr_secret, sizeof(ptr_secret));
+	__atomic_store_n(&ptr_secret_set, true, __ATOMIC_RELEASE);
 }
 
 static void
@@ -209,16 +213,15 @@ put_uuid(struct out *o, const struct spec *sp, const uuid_t *u)
 static void
 put_hidden(struct out *o, const struct spec *sp, const void *p)
 {
-	uint64_t secret = __atomic_load_n(&ptr_secret, __ATOMIC_RELAXED);
 	struct spec num = *sp;
 	uint64_t h;
 
-	if (p == NULL || secret == 0) {
+	if (p == NULL || !__atomic_load_n(&ptr_secret_set, __ATOMIC_ACQUIRE)) {
 		put_string(o, sp, p == NULL ? NULL : "(ptr)");
 		return;
 	}
-	h = ((uintptr_t)p ^ secret) * 0x9e3779b97f4a7c15ULL;
-	h = (h ^ (h >> 32) ^ (secret << 17)) * 0xd6e8feb86659fd93ULL;
+	h = ((uintptr_t)p ^ ptr_secret) * 0x9e3779b97f4a7c15ULL;
+	h = (h ^ (h >> 32) ^ (ptr_secret << 17)) * 0xd6e8feb86659fd93ULL;
 	num.prec = 8;
 	put_number(o, &num, h >> 32, 'x', false);
 }
