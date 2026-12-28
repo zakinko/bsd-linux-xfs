@@ -41,4 +41,4 @@ unwritten extents after I/O, the size on disk.
 | `xfs_rtalloc.c`, `xfs_zone_*.c`, `libxfs/xfs_rtbitmap.c`, `libxfs/xfs_rtgroup.c`, `libxfs/xfs_zones.c` | Realtime and zoned devices. XFS refuses to mount a file system that has one |
 | `scrub/`, `xfs_drain.c`, `xfs_hooks.c`, `xfs_buf_mem.c`, `libxfs/xfs_btree_mem.c` | Online check and repair |
 | `xfs_notify_failure.c` | Memory that is storage |
-| `xfs_trace.c`, `xfs_dahash_test.c` | Trace points compile to nothing; the test is for the debug build of Linux |
+| `xfs_trace.c` | Trace points compile to nothing |

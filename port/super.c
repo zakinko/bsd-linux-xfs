@@ -15,6 +15,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/seq_file.h>
+#include <linux/shrinker.h>
 #include <linux/slab.h>
 
 #include "data.h"
@@ -30,7 +31,14 @@ struct xport_super {
 	struct block_device	 xs_bdev;
 	struct gendisk		 xs_disk;
 	struct backing_dev_info	 xs_bdi;
+	struct shrinker		*xs_shrinker;
 };
+
+static inline struct xport_super *
+xport_super(struct super_block *sb)
+{
+	return container_of(sb, struct xport_super, xs_sb);
+}
 
 int
 register_filesystem(struct file_system_type *t)
@@ -202,6 +210,40 @@ parse_options(struct fs_context *fc, const char *options)
 }
 
 /*
+ * Memory pressure: XFS keeps inodes for a while after their last use.
+ */
+static unsigned long
+super_count(struct shrinker *s, struct shrink_control *sc)
+{
+	struct super_block *sb = s->private_data;
+
+	return sb->s_op->nr_cached_objects(sb, sc);
+}
+
+static unsigned long
+super_scan(struct shrinker *s, struct shrink_control *sc)
+{
+	struct super_block *sb = s->private_data;
+
+	return sb->s_op->free_cached_objects(sb, sc);
+}
+
+static int
+super_shrinker_start(struct xport_super *xs)
+{
+	struct shrinker *s = shrinker_alloc(0, "xfs-inode:%s", xs->xs_sb.s_id);
+
+	if (s == NULL)
+		return -ENOMEM;
+	s->count_objects = super_count;
+	s->scan_objects = super_scan;
+	s->private_data = &xs->xs_sb;
+	shrinker_register(s);
+	xs->xs_shrinker = s;
+	return 0;
+}
+
+/*
  * Mount
  */
 static struct xport_super *
@@ -239,9 +281,11 @@ super_alloc(struct fs_context *fc)
 static void
 super_free(struct super_block *sb)
 {
+	if (xport_super(sb)->xs_shrinker != NULL)
+		shrinker_free(xport_super(sb)->xs_shrinker);
 	sb->s_type->kill_sb(sb);
 	up_write(&sb->s_umount);
-	kfree(container_of(sb, struct xport_super, xs_sb));
+	kfree(xport_super(sb));
 }
 
 int
@@ -260,6 +304,8 @@ get_tree_bdev(struct fs_context *fc,
 
 	down_write(&sb->s_umount);
 	error = fill(sb, fc);
+	if (error == 0)
+		error = super_shrinker_start(xs);
 	if (error != 0) {
 		super_free(sb);
 		return error;
@@ -273,8 +319,7 @@ get_tree_bdev(struct fs_context *fc,
 struct dentry *
 d_make_root(struct inode *ip)
 {
-	struct xport_super *xs = container_of(ip->i_sb, struct xport_super,
-	    xs_sb);
+	struct xport_super *xs = xport_super(ip->i_sb);
 
 	xs->xs_root.d_inode = ip;
 	xs->xs_root.d_parent = &xs->xs_root;

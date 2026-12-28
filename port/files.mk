@@ -21,7 +21,7 @@ XFS_LIBXFS_SRCS= \
 XFS_CORE_SRCS= \
 	xfs_attr_inactive.c xfs_attr_item.c xfs_attr_list.c xfs_bio_io.c \
 	xfs_bmap_item.c xfs_bmap_util.c xfs_buf.c xfs_buf_item.c \
-	xfs_buf_item_recover.c xfs_dir2_readdir.c xfs_discard.c \
+	xfs_buf_item_recover.c xfs_dahash_test.c xfs_dir2_readdir.c xfs_discard.c \
 	xfs_dquot_item_recover.c xfs_error.c xfs_exchmaps_item.c \
 	xfs_exchrange.c xfs_extent_busy.c xfs_extfree_item.c \
 	xfs_filestream.c xfs_fsops.c xfs_globals.c xfs_health.c \
