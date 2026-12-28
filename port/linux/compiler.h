@@ -46,10 +46,13 @@
 #define __bitwise
 #define __acquires(x)
 #define __releases(x)
+#define __acquire(x)		((void)0)
+#define __release(x)		((void)0)
 #define __must_hold(x)
 #define __acquires_shared(x)
 #define __releases_shared(x)
 #define __must_hold_shared(x)
+#undef __counted_by			/* macOS has one of its own */
 #define __counted_by(x)
 #define __counted_by_ptr(x)
 
