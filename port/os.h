@@ -34,7 +34,8 @@
 
 /*
  * Memory.  All of it is aligned for any type, and to its own size where the
- * size is a power of two no larger than a page.
+ * size is a power of two no larger than a page.  A size of a whole number of
+ * pages gives memory aligned to a page.
  *
  * OS_M_NOSLEEP: do not sleep; NULL is an ordinary answer.
  * OS_M_NOFS:    may sleep, but must not wait for a file system to write
@@ -63,6 +64,10 @@ bool	 os_mutex_owned(os_mutex_t *m);		/* for assertions only */
 /*
  * Spin lock.  May be taken in completion context, and holding one shuts
  * completions out on this CPU.  The holder does not sleep.
+ *
+ * Linux has nothing to undo an init, so memory with a lock in it, also on the
+ * stack, is freed and used again without a call of os_spin_destroy.  The same
+ * goes for condition variables.
  */
 void	 os_spin_init(os_spin_t *s, const char *name);
 void	 os_spin_destroy(os_spin_t *s);
@@ -99,6 +104,12 @@ struct os_tls {
 	void		*wait;
 };
 
+/*
+ * The system calls this when a thread ends whose os_tls has a "wait" that is
+ * not NULL.
+ */
+void	 xport_thread_exit(struct os_tls *);
+
 int	 os_thread_create(os_thread_t *t, void (*fn)(void *), void *arg,
 	    const char *name);
 void	 os_thread_join(os_thread_t *t);
@@ -106,6 +117,7 @@ const void *os_thread_self(void);
 struct os_tls *os_thread_local(void);
 bool	 os_thread_is_reclaim(void);	/* the one that frees up memory */
 bool	 os_signal_pending(void);
+bool	 os_signal_fatal(void);		/* one that will end the process */
 void	 os_yield(void);
 unsigned int os_ncpu(void);
 unsigned int os_cpu(void);		/* a hint; less than os_ncpu() */
@@ -113,7 +125,7 @@ unsigned int os_cpu(void);		/* a hint; less than os_ncpu() */
 /*
  * Readers that take no lock.  os_rcu_call runs fn in thread context once
  * every reader that was inside when it was called has left.  Readers do not
- * sleep.  os_rcu_call may be called in completion context.
+ * sleep, and may enter again while inside.  os_rcu_call may be called in completion context.
  */
 struct os_rcu {
 	struct os_rcu	 *next;
