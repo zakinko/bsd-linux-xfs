@@ -5,10 +5,12 @@
 
 /*
  * What the glue in os/<name> calls.  Everything here is for threads only
- * unless it says otherwise, and returns 0 or a positive errno.
+ * unless it says otherwise, and returns 0 or a positive errno the system
+ * knows.
  *
  * A file is a struct inode.  Its operations are in ip->i_op, those of the
- * mount in sb->s_op, and both return negative errnos: they are xfs/ itself.
+ * mount in sb->s_op, and both return negative errnos, some of them only known
+ * to XFS: they are xfs/ itself, and xport_errno_out() has to translate.
  * linux/fs.h has the declarations and linux/dcache.h explains the arguments
  * that name files.
  */

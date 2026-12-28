@@ -8,6 +8,7 @@
  */
 
 #include <linux/blkdev.h>
+#include <linux/errno.h>
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/fs_context.h>
@@ -70,7 +71,7 @@ xport_init(void)
 	}
 	if (error != 0)
 		xport_data_fini();
-	return -error;
+	return xport_errno_out(error);
 }
 
 void
@@ -344,14 +345,14 @@ xport_mount(const struct xport_mount_args *args, struct super_block **sbp)
 	    (args->quiet ? SB_SILENT : 0);
 	error = xport_fstype->init_fs_context(&fc);
 	if (error != 0)
-		return -error;
+		return xport_errno_out(error);
 	error = parse_options(&fc, args->options);
 	if (error == 0)
 		error = fc.ops->get_tree(&fc);
 	fc.ops->free(&fc);
 	if (error == 0)
 		*sbp = fc.root->d_sb;
-	return -error;
+	return xport_errno_out(error);
 }
 
 int
@@ -366,7 +367,7 @@ xport_remount(struct super_block *sb, const char *options, bool readonly)
 	fc.sb_flags = (sb->s_flags & ~SB_RDONLY) | (readonly ? SB_RDONLY : 0);
 	error = xport_fstype->init_fs_context(&fc);
 	if (error != 0)
-		return -error;
+		return xport_errno_out(error);
 	error = parse_options(&fc, options);
 	if (error == 0) {
 		down_write(&sb->s_umount);
@@ -376,7 +377,7 @@ xport_remount(struct super_block *sb, const char *options, bool readonly)
 		up_write(&sb->s_umount);
 	}
 	fc.ops->free(&fc);
-	return -error;
+	return xport_errno_out(error);
 }
 
 /* s_umount is held for writing. */
@@ -430,7 +431,7 @@ xport_sync(struct super_block *sb)
 	down_read(&sb->s_umount);
 	error = sync_filesystem(sb);
 	up_read(&sb->s_umount);
-	return -error;
+	return xport_errno_out(error);
 }
 
 /*

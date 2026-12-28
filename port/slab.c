@@ -18,6 +18,7 @@
 
 #include "os.h"
 #include "report.h"
+#include <linux/printk.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 #include <linux/spinlock.h>

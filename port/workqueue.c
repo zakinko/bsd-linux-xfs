@@ -23,6 +23,7 @@
 #include <linux/jiffies.h>
 #include <linux/workqueue.h>
 #include <linux/mutex.h>
+#include <linux/printk.h>
 #include <linux/slab.h>
 #include <linux/smp.h>
 

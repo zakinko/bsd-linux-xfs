@@ -65,29 +65,43 @@ atomic_add_return(int i, atomic_t *v)
 #define atomic_dec_return(v)	atomic_add_return(-1, v)
 #define atomic_dec_and_test(v)	(atomic_add_return(-1, v) == 0)
 
+/*
+ * Not every 32-bit machine can change 64 bits at once.  Then port/atomic64.c
+ * does it with locks.
+ */
+#if __GCC_ATOMIC_LLONG_LOCK_FREE < 2 || defined(XPORT_TEST_ATOMIC64_LOCKS)
+#define XPORT_ATOMIC64_LOCKS	1
+
+int64_t	 xport_atomic64_read(const atomic64_t *);
+void	 xport_atomic64_set(atomic64_t *, int64_t);
+int64_t	 xport_atomic64_add(int64_t, atomic64_t *);
+
+#else
+
 static inline int64_t
-atomic64_read(const atomic64_t *v)
+xport_atomic64_read(const atomic64_t *v)
 {
 	return __atomic_load_n(&v->counter, __ATOMIC_RELAXED);
 }
 
 static inline void
-atomic64_set(atomic64_t *v, int64_t i)
+xport_atomic64_set(atomic64_t *v, int64_t i)
 {
 	__atomic_store_n(&v->counter, i, __ATOMIC_RELAXED);
 }
 
-static inline void
-atomic64_add(int64_t i, atomic64_t *v)
+static inline int64_t
+xport_atomic64_add(int64_t i, atomic64_t *v)
 {
-	(void)__atomic_fetch_add(&v->counter, i, __ATOMIC_RELAXED);
+	return __atomic_add_fetch(&v->counter, i, __ATOMIC_SEQ_CST);
 }
 
-static inline void
-atomic64_sub(int64_t i, atomic64_t *v)
-{
-	(void)__atomic_fetch_sub(&v->counter, i, __ATOMIC_RELAXED);
-}
+#endif
+
+#define atomic64_read(v)	xport_atomic64_read(v)
+#define atomic64_set(v, i)	xport_atomic64_set(v, i)
+#define atomic64_add(i, v)	((void)xport_atomic64_add(i, v))
+#define atomic64_sub(i, v)	((void)xport_atomic64_add(-(int64_t)(i), v))
 
 static inline int64_t
 atomic64_add_return(int64_t i, atomic64_t *v)
@@ -95,7 +109,7 @@ atomic64_add_return(int64_t i, atomic64_t *v)
 	int64_t r;
 
 	xport_full_barrier();
-	r = __atomic_add_fetch(&v->counter, i, __ATOMIC_SEQ_CST);
+	r = xport_atomic64_add(i, v);
 	xport_full_barrier();
 	return r;
 }

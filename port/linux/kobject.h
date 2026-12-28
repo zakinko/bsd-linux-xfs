@@ -49,6 +49,8 @@ struct kobject {
 	char			 name[32];
 };
 
+#define VERIFY_OCTAL_PERMISSIONS(mode)	(mode)
+
 #define __ATTR_RO(n)							\
 	{ .attr = { .name = #n, .mode = 0444 }, .show = n##_show }
 #define __ATTR_WO(n)							\
