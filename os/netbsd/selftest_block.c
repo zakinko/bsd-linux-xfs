@@ -205,14 +205,14 @@ st_readonly(struct st_wait *w, const char *device, void *buf)
 	struct os_bdev *b;
 	int error;
 
-	error = nb_bdev_open(device, true, &b);
+	error = os_bdev_open(device, true, &b);
 	ST_CHECK(error == 0);
 	if (error)
 		return;
 	ST_CHECK(os_bdev_readonly(b));
 	ST_CHECK(st_io(w, b, OS_IO_WRITE, 0, 0, PAGE_SIZE, buf) == EROFS);
 	ST_CHECK(st_io(w, b, OS_IO_READ, 0, 0, PAGE_SIZE, buf) == 0);
-	nb_bdev_close(b);
+	os_bdev_close(b);
 }
 
 void
@@ -223,9 +223,9 @@ nb_st_block(const char *device)
 	void *buf;
 	int error;
 
-	ST_CHECK(nb_bdev_open("/nonexistent", false, &b) == ENOENT);
-	ST_CHECK(nb_bdev_open("/dev/null", false, &b) == ENOTBLK);
-	error = nb_bdev_open(device, false, &b);
+	ST_CHECK(os_bdev_open("/nonexistent", false, &b) == ENOENT);
+	ST_CHECK(os_bdev_open("/dev/null", false, &b) == ENOTBLK);
+	error = os_bdev_open(device, false, &b);
 	ST_CHECK(error == 0);
 	if (error)
 		return;
@@ -245,7 +245,7 @@ nb_st_block(const char *device)
 	st_many(&w, b, buf);
 	st_refused(&w, b, buf);
 	st_discard(&w, b, buf);
-	nb_bdev_close(b);
+	os_bdev_close(b);
 	st_readonly(&w, device, buf);
 
 	os_free(buf, ST_BIG);

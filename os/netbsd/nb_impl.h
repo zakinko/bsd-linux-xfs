@@ -20,6 +20,7 @@
 
 #include "../../port/os.h"
 #include "../../port/os_block.h"
+#include "../../port/os_vfs.h"
 
 CTASSERT(sizeof(kmutex_t) <= sizeof(os_mutex_t));
 CTASSERT(sizeof(kmutex_t) <= sizeof(os_spin_t));
@@ -65,10 +66,6 @@ void	 nb_os_fini(void);
  */
 int	 nb_bdev_attach(struct vnode *vp, bool readonly, struct os_bdev **bp);
 void	 nb_bdev_detach(struct os_bdev *b);
-
-/* The same with a path, for the self-test and for external logs. */
-int	 nb_bdev_open(const char *path, bool readonly, struct os_bdev **bp);
-void	 nb_bdev_close(struct os_bdev *b);
 
 #ifdef XPORT_SELFTEST
 int	 nb_selftest(const char *device);

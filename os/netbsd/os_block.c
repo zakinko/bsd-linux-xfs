@@ -601,7 +601,7 @@ nb_vnode_close(struct vnode *vp, bool readonly)
 }
 
 int
-nb_bdev_open(const char *path, bool readonly, struct os_bdev **bp)
+os_bdev_open(const char *path, bool readonly, struct os_bdev **bp)
 {
 	struct vnode *vp;
 	int error;
@@ -628,7 +628,7 @@ nb_bdev_open(const char *path, bool readonly, struct os_bdev **bp)
 }
 
 void
-nb_bdev_close(struct os_bdev *b)
+os_bdev_close(struct os_bdev *b)
 {
 	struct vnode *vp = b->vp;
 	const bool readonly = b->readonly;
