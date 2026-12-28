@@ -54,10 +54,12 @@ NB_DDB?=	yes
 CPPFLAGS+=	-DNB_DDB
 .endif
 
-# For a kernel with the same options, say NB_DEBUG=yes.
+# For a kernel with the same options, say NB_DEBUG=yes.  DEBUG would turn on
+# half of the assertions of XFS, so turn on all.
 NB_DEBUG?=	no
 .if ${NB_DEBUG} != "no"
-CPPFLAGS+=	-DDIAGNOSTIC -DDEBUG -DLOCKDEBUG -DXPORT_DEBUG
+CPPFLAGS+=	-DDIAGNOSTIC -DDEBUG -DLOCKDEBUG
+CPPFLAGS+=	-DXPORT_DEBUG -DXPORT_XFS_DEBUG
 .endif
 
 .include <bsd.own.mk>

@@ -12,6 +12,7 @@
  */
 
 #include <linux/bio.h>
+#include <linux/errno.h>
 #include <linux/kernel.h>
 #include <linux/minmax.h>
 #include <linux/slab.h>
@@ -81,8 +82,8 @@ st_read_some(struct inode *ip, u64 pos, size_t len, void *buf, size_t *done)
 		memset(buf, 0, *done);
 		return 0;
 	}
-	return -bdev_rw_virt(map.bdev, (map.addr + off) >> 9, buf,
-	    roundup(*done, 4096), REQ_OP_READ);
+	return xport_errno_out(bdev_rw_virt(map.bdev, (map.addr + off) >> 9,
+	    buf, roundup(*done, 4096), REQ_OP_READ));
 }
 
 static int
