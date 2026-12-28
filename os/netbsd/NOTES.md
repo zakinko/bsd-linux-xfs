@@ -1,8 +1,9 @@
 # Putting XFS under NetBSD's vnode and page cache layers
 
 Notes of 2026-12-28, from reading the netbsd-11 branch (11.1).  Functions are
-named with their file under `sys/`.  Nothing here has been run; what has been
-run is `os_*.c`, by the self-test in this directory.  Names starting with
+named with their file under `sys/`.  The vnode layer described here does not
+exist yet.  What does is `os_*.c`, and `selftest_mount.c`, which reads an image
+from below that layer.  Names starting with
 `xport_` and `os_vn_` are those of `port/xport.h` and `port/os_vfs.h`.
 
 ## 1. What os_*.c rests on
