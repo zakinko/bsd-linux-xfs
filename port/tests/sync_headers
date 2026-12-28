@@ -33,4 +33,5 @@ spinlock.h
 timekeeping.h
 vmalloc.h
 wait.h
+wait_bit.h
 workqueue.h

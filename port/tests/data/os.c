@@ -26,6 +26,7 @@ static int rcu_inside(void);
 void *
 os_alloc(size_t size, int flags)
 {
+	size_t align;
 	void *p;
 
 	if ((flags & OS_M_NOSLEEP) == 0)
@@ -34,8 +35,10 @@ os_alloc(size_t size, int flags)
 		return NULL;
 	if (test_fail_in > 0 && --test_fail_in == 0)
 		return NULL;
-	p = malloc(size);
-	CHECK(p != NULL);
+	/* To its own size, as os.h promises, and no better than that. */
+	align = size <= 4096 && size >= 16 && (size & (size - 1)) == 0 ?
+	    size : (size % 4096 == 0 ? 4096 : 16);
+	CHECK(posix_memalign(&p, align, size) == 0);
 	memset(p, (flags & OS_M_ZERO) != 0 ? 0 : 0xa5, size);
 	__atomic_fetch_add(&test_allocated, 1, __ATOMIC_RELAXED);
 	return p;

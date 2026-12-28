@@ -44,12 +44,22 @@ struct blk_integrity;
  * XFS alone uses the device while it is mounted.  Keeping others out, and
  * their cached blocks written back before the mount, is for the system.
  */
-#define sync_blockdev(b)	((void)(b), 0)
+static inline int
+sync_blockdev(struct block_device *b)
+{
+	return 0;
+}
+
 #define invalidate_bdev(b)	((void)(b))
 
 /* There is no way to freeze a mount through its device. */
 #define bdev_freeze(b)		((void)(b), -EOPNOTSUPP)
-#define bdev_thaw(b)		((void)(b), 0)
+
+static inline int
+bdev_thaw(struct block_device *b)
+{
+	return 0;
+}
 
 #define bdev_validate_blocksize		xport_bdev_validate_blocksize
 #define blkdev_issue_flush		xport_blkdev_issue_flush

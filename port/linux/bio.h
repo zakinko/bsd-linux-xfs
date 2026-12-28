@@ -95,8 +95,12 @@ bio_add_virt_nofail(struct bio *bio, void *p, unsigned int len)
 		os_panic("bio_add_virt_nofail");
 }
 
-#define bio_add_vmalloc(bio, p, len)						\
-	(bio_add_virt(bio, p, len) == (len))
+static inline bool
+bio_add_vmalloc(struct bio *bio, void *p, unsigned int len)
+{
+	return bio_add_virt(bio, p, len) == len;
+}
+
 #define bio_add_vmalloc_chunk(bio, p, len)	bio_add_virt(bio, p, len)
 
 /* For xport_init and xport_fini. */

@@ -23,37 +23,12 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: gcc
-            cc: gcc
-          - name: clang
-            cc: clang
-          - name: asan-ubsan
-            cc: gcc
-            san: -fsanitize=address,undefined -fno-sanitize-recover=all
-          - name: clang-asan-ubsan
-            cc: clang
-            san: -fsanitize=address,undefined -fno-sanitize-recover=all
-          - name: tsan
-            cc: clang
-            san: -fsanitize=thread
-          - name: i386
-            cc: gcc -m32
-            pkg: gcc-multilib
-            san: -fsanitize=address,undefined -fno-sanitize-recover=all
-          - name: s390x
-            cc: s390x-linux-gnu-gcc
-            pkg: gcc-s390x-linux-gnu qemu-user
-            run: qemu-s390x -L /usr/s390x-linux-gnu
-          - name: powerpc
-            cc: powerpc-linux-gnu-gcc
-            pkg: gcc-powerpc-linux-gnu qemu-user
-            run: qemu-ppc -L /usr/powerpc-linux-gnu
-    name: ${{ matrix.name }}
+    timeout-minutes: 30
+    env:
+      UBSAN_OPTIONS: print_stacktrace=1
+    defaults:
+      run:
+        working-directory: port/tests/data
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,21 +36,71 @@ jobs:
             ci
             port
 
-      # Until the other parts are in this branch, they come from theirs.
-      - run: |
-          for b in sync fs; do
-            git fetch -q --depth 1 origin $b
-            git archive FETCH_HEAD port | tar -x --skip-old-files
-          done
-
-      - run: sh ci/check-port.sh
-      - if: matrix.pkg != ''
+      # Until the spin locks are in this branch, they come from theirs.
+      - working-directory: .
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends ${{ matrix.pkg }}
+          if [ ! -f port/spinlock.c ]; then
+            git fetch -q --depth 1 origin sync
+            git archive FETCH_HEAD port | tar -x --skip-old-files
+          fi
+
+      - working-directory: .
+        run: sh ci/check-port.sh
+
       - run: |
-          make -C port/tests/data headers CC='${{ matrix.cc }}'
-          make -C port/tests/data -j4 CC='${{ matrix.cc }}' \
-              SAN='${{ matrix.san }}'
-      - working-directory: port/tests/data
-        run: timeout 600 ${{ matrix.run }} ./test-data
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+              gcc-13-multilib gcc-s390x-linux-gnu \
+              gcc-powerpc-linux-gnu libc6-dev-s390x-cross \
+              libc6-dev-powerpc-cross qemu-user
+
+      - name: gcc
+        run: |
+          make headers
+          make -j4 && timeout 300 ./test-data
+
+      - name: clang
+        run: |
+          make clean headers CC=clang
+          make -j4 CC=clang && timeout 300 ./test-data
+
+      - name: gcc, address and undefined behaviour
+        run: |
+          make clean
+          make -j4 SAN='-fsanitize=address,undefined -fno-sanitize-recover=all'
+          timeout 300 ./test-data
+
+      - name: clang, address and undefined behaviour
+        run: |
+          make clean
+          make -j4 CC=clang \
+              SAN='-fsanitize=address,undefined -fno-sanitize-recover=all'
+          timeout 300 ./test-data
+
+      - name: clang, threads
+        run: |
+          make clean
+          make -j4 CC=clang SAN=-fsanitize=thread
+          timeout 600 ./test-data 5000
+
+      # gcc-multilib, which has <asm> for this, conflicts with the others.
+      - name: i386, address and undefined behaviour
+        env:
+          CC: gcc -m32 -idirafter /usr/include/x86_64-linux-gnu
+        run: |
+          make clean headers CC="$CC"
+          make -j4 CC="$CC" \
+              SAN='-fsanitize=address,undefined -fno-sanitize-recover=all'
+          timeout 300 ./test-data
+
+      - name: s390x, 64 bits and big endian
+        run: |
+          make clean headers CC=s390x-linux-gnu-gcc
+          make -j4 CC=s390x-linux-gnu-gcc
+          timeout 300 qemu-s390x -L /usr/s390x-linux-gnu ./test-data 2000
+
+      - name: powerpc, 32 bits and big endian
+        run: |
+          make clean headers CC=powerpc-linux-gnu-gcc
+          make -j4 CC=powerpc-linux-gnu-gcc
+          timeout 300 qemu-ppc -L /usr/powerpc-linux-gnu ./test-data 2000

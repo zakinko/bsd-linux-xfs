@@ -34,6 +34,9 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <linux/math.h>
+#include <linux/minmax.h>
+
 #include "os_user.h"
 #include "xport.h"
 

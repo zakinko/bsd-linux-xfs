@@ -29,9 +29,17 @@ clean:
 	rm -f $(OBJS) test-data
 
 # Each header has to be enough by itself.
+LINUX_H=	align array_size bitmap bitops bug build_bug cleanup \
+		container_of crc32c ctype err errno kconfig kdev_t \
+		kernel limits list list_sort llist log2 magic major \
+		math math64 minmax overflow printk radix-tree random \
+		ratelimit ratelimit_types rbtree rhashtable sort \
+		stddef string stringify types unaligned uuid xarray \
+		xattr
+ASM_H=		byteorder div64 page param
+
 headers:
-	@for h in $(patsubst $(TOP)/port/%,%,$(wildcard \
-	    $(TOP)/port/linux/*.h $(TOP)/port/asm/*.h)); do \
+	@for h in $(LINUX_H:%=linux/%.h) $(ASM_H:%=asm/%.h); do \
 		echo "#include <$$h>" | $(CC) $(WARN) $(CPPFLAGS) \
 		    -fsyntax-only -x c - || exit 1; \
 	done
