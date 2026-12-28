@@ -162,6 +162,9 @@ xport_setxattr(struct inode *ip, const char *name, const void *value,
 
 	if (h == NULL)
 		return EOPNOTSUPP;
+	/* Linux has no user attributes on others, and would not show them. */
+	if (h->flags == 0 && !S_ISREG(ip->i_mode) && !S_ISDIR(ip->i_mode))
+		return EPERM;
 	if (strlen(name) > XATTR_NAME_MAX)
 		return ERANGE;
 	if (size > XATTR_SIZE_MAX)

@@ -128,7 +128,8 @@ int	 xport_listxattr(struct inode *, char *buf, size_t *size);
 
 /*
  * flags is 0, XATTR_CREATE or XATTR_REPLACE.  Without a value the attribute is
- * removed.
+ * removed.  Only regular files and directories have attributes that begin with
+ * "user."; EPERM otherwise.
  */
 int	 xport_setxattr(struct inode *, const char *name, const void *value,
 	    size_t size, int flags);

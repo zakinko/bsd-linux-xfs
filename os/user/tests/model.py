@@ -607,6 +607,8 @@ class Thread:
                                                     20000, 65536)))
         ok = not (flags == 1 and name in node.xattrs or
                   flags == 2 and name not in node.xattrs)
+        if name.startswith("user.") and node.kind not in "fd":
+            ok = False
         mtime = node.mtime
         self.touch(node)
         node.mtime = mtime

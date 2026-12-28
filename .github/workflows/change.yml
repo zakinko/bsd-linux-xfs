@@ -46,6 +46,10 @@ jobs:
           sudo modprobe xfs || sudo apt-get -qy install \
               "linux-modules-extra-$(uname -r)"
           sudo modprobe xfs
+          # to try a seed that failed where there is no mkfs.xfs
+          truncate -s 700M empty
+          mkfs.xfs -q ${{ matrix.mkfs }} empty
+          xz -T0 empty
       - name: Run
         run: sudo timeout 600 sh os/user/tests/rw.sh obj-san t 0 5 run ${{ matrix.mkfs }}
       - name: Full
@@ -63,6 +67,7 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: |
+            empty.xz
             t/err
             t/out
             t/repair
