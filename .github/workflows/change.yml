@@ -67,3 +67,26 @@ jobs:
             t/out
             t/repair
           if-no-files-found: ignore
+
+  # Who gets in whose way.
+  threads:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make -s -j"$(nproc)" -k OBJ=obj-tsan SANITIZE=thread XFS_DEBUG=1
+      - name: Get XFS for the kernel
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -qy install xfsprogs attr
+          sudo modprobe xfs || sudo apt-get -qy install \
+              "linux-modules-extra-$(uname -r)"
+          sudo modprobe xfs
+          # TSan cannot place its memory otherwise
+          sudo sysctl vm.mmap_rnd_bits=28
+      - name: Run
+        run: sudo timeout 900 sh os/user/tests/rw.sh obj-tsan t 0 2 run
+      - name: Chaos
+        if: always()
+        run: sudo timeout 900 sh os/user/tests/rw.sh obj-tsan t 200 2 chaos

@@ -1,0 +1,3 @@
+# Linux reads and writes much in xfs/ on purpose without a lock, and does not
+# always say so with READ_ONCE.  What port/ and os/ do is not excused.
+race_top:xfs/

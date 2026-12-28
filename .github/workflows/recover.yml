@@ -53,3 +53,25 @@ jobs:
         run: |
           sudo LOG=${{ matrix.log }} timeout 2700 sh os/user/tests/crash.sh \
               obj-san/xfsrw crash 1 24 ${{ matrix.mkfs }}
+
+  # Without the assertions of XFS: they are for logs that XFS wrote.
+  damaged:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make -s -j"$(nproc)" -k OBJ=obj-san SANITIZE=address,undefined
+      - name: Get XFS for the kernel
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -qy install xfsprogs attr dmsetup
+          for m in xfs dm-log-writes; do
+              sudo modprobe $m || sudo apt-get -qy install \
+                  "linux-modules-extra-$(uname -r)" || :
+          done
+          sudo modprobe xfs
+      - name: Replay damaged logs
+        run: |
+          sudo DAMAGE=150 timeout 2700 sh os/user/tests/crash.sh \
+              obj-san/xfsrw crash 7 6 -m metadir=1 -n parent=1 -i exchange=1

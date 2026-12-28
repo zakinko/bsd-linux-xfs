@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Copyright (c) 2026 Showta Ishizaki <zakinko@snowrabbit.org>
+#
+# Damage the log of an image that is to be replayed, and see that xfsrw
+# survives it: it may replay the log or refuse to, but not crash, have a
+# sanitizer complain, or go on forever.
+#
+# usage: corrupt_log.py xfsrw image rounds [seed]
+#
+# In two of three rounds the checksums of the records are put right again, as
+# somebody would who means harm.  Then the damage is to what the operations in
+# a record say, as a transaction that XFS wrote never has it.
+
+import copy
+import os
+import random
+import struct
+import subprocess
+import sys
+
+from corrupt import SANITIZERS, crc32c, damage, is_clean
+
+SECT = 512
+MAGIC = 0xfeedbabe
+CYCLES = 64             # words of cycle data in a header of 512 bytes
+HDR_SUM = 328           # so much of a header is in the checksum
+EXT_SUM = 4 + 4 * CYCLES
+
+
+class Record:
+    """A record of the log, with the words back that the cycle replaced."""
+
+    def __init__(self, log, at):
+        (self.cycle, self.version, self.len, self.lsn, self.tail, self.crc,
+         self.prev, self.nops) = struct.unpack(">4xIIIQQ4sII",
+                                               log[at:at + 44])
+        self.at = at
+        size, = struct.unpack(">I", log[at + 320:at + 324])
+        self.nhdr = max(1, -(-size // (CYCLES * SECT)))
+        self.head = bytearray(log[at:at + self.nhdr * SECT])
+        start = at + self.nhdr * SECT
+        disk = log[start:start + self.len]
+        self.whole = len(disk) == self.len and self.len % SECT == 0 and \
+            0 < self.len <= size <= 1 << 18 and self.version == 2
+        self.good = self.whole and self.sum(disk) == self.crc
+        self.data = bytearray(disk)
+        if self.good:
+            for i in range(self.len // SECT):
+                w = self.word(i)
+                self.data[i * SECT:i * SECT + 4] = self.head[w:w + 4]
+
+    @staticmethod
+    def word(i):
+        """Where the header has the first word of a sector."""
+        hdr, i = divmod(i, CYCLES)
+        return 44 + 4 * i if hdr == 0 else hdr * SECT + 4 + 4 * i
+
+    def sum(self, disk):
+        head = bytearray(self.head[:HDR_SUM])
+        head[32:36] = bytes(4)
+        n = max(1, -(-self.len // (CYCLES * SECT)))
+        for i in range(1, n):
+            head += self.head[i * SECT:i * SECT + EXT_SUM]
+        return struct.pack("<I", crc32c(bytes(head) + disk))
+
+    def pack(self):
+        """What belongs on the disk."""
+        disk = bytearray(self.data)
+        for i in range(self.len // SECT):
+            w = self.word(i)
+            self.head[w:w + 4] = disk[i * SECT:i * SECT + 4]
+            disk[i * SECT:i * SECT + 4] = struct.pack(">I", self.cycle)
+        self.head[32:36] = self.sum(bytes(disk))
+        return bytes(self.head + disk)
+
+    def ops(self):
+        """The operations, as (offset, length without the header)."""
+        at = 0
+        for _ in range(self.nops):
+            if at + 12 > self.len:
+                return
+            n, = struct.unpack(">I", self.data[at + 4:at + 8])
+            yield at, min(n, self.len - at - 12)
+            at += 12 + n
+
+
+def find_log(f):
+    """Its place in the image, from the super block."""
+    f.seek(0)
+    sb = f.read(SECT)
+    bsize, = struct.unpack(">I", sb[4:8])
+    start, = struct.unpack(">Q", sb[48:56])
+    agblocks, = struct.unpack(">I", sb[84:88])
+    blocks, = struct.unpack(">I", sb[96:100])
+    agno, agbno = start >> sb[124], start & ((1 << sb[124]) - 1)
+    return (agno * agblocks + agbno) * bsize, blocks * bsize
+
+
+def live_records(log):
+    """Those that will be replayed."""
+    found = []
+    for at in range(0, len(log), SECT):
+        if log[at:at + 4] == struct.pack(">I", MAGIC):
+            r = Record(log, at)
+            if r.good:
+                found.append(r)
+    if not found:
+        return []
+    tail = max(found, key=lambda r: r.lsn).tail
+    return [r for r in found if r.lsn >= tail]
+
+
+def damage_ops(rnd, r):
+    ops = list(r.ops())
+    for _ in range(rnd.randrange(1, 4)):
+        at, n = rnd.choice(ops)
+        # small ones are what describes a change, and more fun than its data
+        if n > 256 and rnd.random() < 0.8:
+            at, n = rnd.choice(ops)
+        if n == 0 or rnd.random() < 0.2:
+            start, n = at, 12
+        else:
+            start = at + 12
+        part = r.data[start:start + n]
+        damage(rnd, part, None)
+        r.data[start:start + n] = part
+
+
+def one_round(rnd, f, start, live):
+    """Returns what was done."""
+    how = rnd.randrange(3)
+    r = copy.deepcopy(rnd.choice(live))
+    size = len(r.head) + r.len
+    if how == 0:
+        # anywhere, and nobody corrects the checksum
+        f.seek(start + r.at)
+        buf = bytearray(f.read(size))
+        damage(rnd, buf, None)
+        what = "bytes"
+    elif how == 1:
+        damage_ops(rnd, r)
+        buf = r.pack()
+        what = "operations"
+    else:
+        # fields of the header, the checksum is right
+        at = rnd.choice((4, 8, 12, 16, 24, 36, 40, 300, 320))
+        r.pack()
+        r.head[at:at + 4] = rnd.choice(
+            (bytes(4), b"\xff" * 4, b"\x7f\xff\xff\xff", rnd.randbytes(4),
+             struct.pack(">I", rnd.randrange(1 << 16))))
+        disk = r.data
+        for i in range(r.len // SECT):
+            disk[i * SECT:i * SECT + 4] = struct.pack(">I", r.cycle)
+        r.head[32:36] = r.sum(bytes(disk))
+        buf = r.head + disk
+        what = "header"
+    f.seek(start + r.at)
+    f.write(buf)
+    return what
+
+
+def main():
+    xfsrw, img, rounds = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    seed = int(sys.argv[4]) if len(sys.argv) > 4 else 1
+    victim = img + ".damaged"
+    with open(img, "rb") as f:
+        start, size = find_log(f)
+        f.seek(start)
+        log = f.read(size)
+    live = live_records(log)
+    print("%d records to replay" % len(live))
+    if not live:
+        return
+    tally, bad = {}, 0
+    for i in range(seed, seed + rounds):
+        rnd = random.Random(i)
+        subprocess.run(["cp", "--sparse=always", img, victim], check=True)
+        with open(victim, "r+b") as f:
+            what = one_round(rnd, f, start, live)
+        try:
+            r = subprocess.run([xfsrw, victim, "recover"], timeout=120,
+                               stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE,
+                               env={**os.environ, **SANITIZERS})
+        except subprocess.TimeoutExpired:
+            print("seed %d: %s: no end" % (i, what))
+            bad += 1
+            continue
+        if is_clean(r):
+            key = what, "refused" if r.returncode else "replayed"
+            tally[key] = tally.get(key, 0) + 1
+            continue
+        print("seed %d: %s: status %d" % (i, what, r.returncode))
+        print(r.stderr[-5000:].decode(errors="replace"))
+        bad += 1
+    os.unlink(victim)
+    for (what, came), n in sorted(tally.items()):
+        print("%5d %s, %s" % (n, what, came))
+    print("%d of %d rounds failed" % (bad, rounds))
+    sys.exit(bad != 0)
+
+
+main()

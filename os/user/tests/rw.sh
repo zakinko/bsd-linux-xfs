@@ -29,6 +29,7 @@ mkdir -p "$dir/mnt"
 
 export ASAN_OPTIONS=exitcode=99:fast_unwind_on_fatal=1 UBSAN_OPTIONS=exitcode=99:print_stacktrace=1
 export LSAN_OPTIONS=exitcode=99
+export TSAN_OPTIONS=exitcode=99:suppressions=$here/tsan.supp:history_size=4
 
 fail() {
 	echo "FAILED: seed $seed: $*"

@@ -12,6 +12,9 @@
 # cannot record writes, the file system is shut down in the middle of the
 # load, once for each state.
 #
+# With DAMAGE set each log is replayed so many times with corrupt_log.py, and
+# nothing is compared.
+#
 # What the logs hold is counted in directory/items.
 
 set -eu
@@ -30,7 +33,11 @@ one() {
 	xfs_logprint -o "$1" 2>/dev/null |
 	    grep -aoE '^(EFI|EFD|RUI|RUD|CUI|CUD|BUI|BUD|ATTRI|ATTRD|XMI|XMD|ICR|IUL)' \
 	    >> "$dir/items" || :
-	sh "$here/recover.sh" "$xfsrw" "$@"
+	if [ -n "${DAMAGE:-}" ]; then
+		python3 "$here/corrupt_log.py" "$xfsrw" "$1" "$DAMAGE"
+	else
+		sh "$here/recover.sh" "$xfsrw" "$@"
+	fi
 }
 
 record() {
