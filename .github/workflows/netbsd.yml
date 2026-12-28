@@ -54,7 +54,9 @@ jobs:
         run: sh os/netbsd/ci/module.sh "$HOME/nb" "$HOME/out"
       - name: Self-test
         run: |
-          sudo apt-get -q update && sudo apt-get -qy install qemu-system-x86 e2fsprogs
+          sudo apt-get -q update && sudo apt-get -qy install qemu-system-x86 e2fsprogs xfsprogs
+          sudo modprobe xfs ||
+              sudo apt-get -qy install "linux-modules-extra-$(uname -r)"
           sudo chmod 666 /dev/kvm
           mkdir sets
           for s in base etc rescue; do

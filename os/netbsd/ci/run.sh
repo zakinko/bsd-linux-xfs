@@ -22,21 +22,25 @@ truncate -s 1536M root.img
 sudo mke2fs -q -t ext2 -O none,filetype,sparse_super -I 128 -b 4096 \
     -d root -F root.img
 sudo chmod 666 root.img
-truncate -s 64M ld1.img sd0.img ld2.img
-want=$(sudo sh "$here/image.sh" ld3.img)
-sudo chmod 666 ld3.img
+truncate -s 64M ld1.img sd0.img ld3.img
+want=$(sudo sh "$here/image.sh" ld2.img)
+sudo chmod 666 ld2.img
 echo "$want"
 
+# ld(4) counts in the order of the PCI slots, so say which they are.
+blk() {
+	echo "-drive if=none,id=$1,format=raw,file=$1.img,$3" \
+	    "-device virtio-blk-pci,drive=$1,addr=$2"
+}
 set -- -M q35 -smp 4 -m 1024 -display none -monitor none -no-reboot \
     -serial file:console.log -kernel "$kernel" \
     -append "console=com root=ld0d rw" \
-    -drive if=virtio,format=raw,file=root.img \
-    -drive if=virtio,format=raw,file=ld1.img,discard=unmap \
-    -drive if=virtio,format=raw,file=ld3.img,readonly=on \
-    -device virtio-scsi-pci -drive if=none,id=sd,format=raw,file=sd0.img,discard=unmap \
-    -device scsi-hd,drive=sd,dpofua=on \
-    -drive if=none,id=nv,format=raw,file=ld2.img,discard=unmap \
-    -device nvme,serial=xfs,id=nvme0 \
+    $(blk root 8 readonly=off) $(blk ld1 9 discard=unmap) \
+    $(blk ld2 10 readonly=on) \
+    -drive if=none,id=sd,format=raw,file=sd0.img,discard=unmap \
+    -device virtio-scsi-pci,addr=11 -device scsi-hd,drive=sd,dpofua=on \
+    -drive if=none,id=nv,format=raw,file=ld3.img,discard=unmap \
+    -device nvme,serial=xfs,id=nvme0,addr=12 \
     -device nvme-ns,drive=nv,logical_block_size=4096,physical_block_size=4096
 [ -w /dev/kvm ] && set -- -enable-kvm -cpu host "$@"
 
@@ -45,7 +49,7 @@ qemu-system-x86_64 "$@" &
 pid=$!
 n=0
 while kill -0 $pid 2> /dev/null; do
-	if [ $n -gt 900 ] || grep -qE 'panic:|fatal .*trap|db\{' console.log
+	if [ $n -gt 900 ] || grep -qE 'panic:|fatal .*trap|db\{|root device' console.log
 	then
 		sleep 5
 		kill $pid
