@@ -84,6 +84,7 @@ nb_os_init(void)
 {
 	int error;
 
+	nb_sync_init();
 	nb_reclaim_init();
 	error = nb_mem_init();
 	if (error)
@@ -107,6 +108,7 @@ fail_thread:
 	nb_mem_fini();
 fail_mem:
 	nb_reclaim_fini();
+	nb_sync_fini();
 	return error;
 }
 
@@ -119,4 +121,5 @@ nb_os_fini(void)
 	nb_thread_fini();
 	nb_mem_fini();
 	nb_reclaim_fini();
+	nb_sync_fini();
 }

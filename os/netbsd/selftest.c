@@ -64,10 +64,19 @@ st_is_filled(const uint8_t *p, size_t len, uint8_t c)
 	return true;
 }
 
+static size_t
+st_align(size_t size)
+{
+
+	if ((size & PAGE_MASK) == 0)
+		return PAGE_SIZE;
+	return powerof2(size) ? size : 8;
+}
+
 static void
 st_alloc_one(size_t size, int flags)
 {
-	const size_t align = powerof2(size) && size <= PAGE_SIZE ? size : 8;
+	const size_t align = st_align(size);
 	uint8_t *p;
 
 	p = os_alloc(size, flags | OS_M_ZERO);
@@ -83,7 +92,8 @@ st_alloc_one(size_t size, int flags)
 static void
 st_alloc(void)
 {
-	static const size_t odd[] = { 1, 24, 100, 520, 3000, 5000, 70000 };
+	static const size_t odd[] = { 1, 24, 100, 520, 3000, 5000, 70000,
+	    3 * PAGE_SIZE, 5 * PAGE_SIZE, 17 * PAGE_SIZE };
 	size_t size;
 	unsigned int i;
 
@@ -153,6 +163,52 @@ st_locks(void)
 
 	os_spin_destroy(&l.spin);
 	os_mutex_destroy(&l.mutex);
+}
+
+/*
+ * Memory goes back with a lock and a condition variable in it that nobody
+ * has destroyed, and the next user initializes them again.
+ */
+struct st_forgotten {
+	os_spin_t	 spin;
+	os_cv_t		 cv;
+};
+
+static void
+st_forget(void)
+{
+	struct st_forgotten *f;
+	int i;
+
+	for (i = 0; i < 100; i++) {
+		f = os_alloc(sizeof(*f), 0);
+		os_spin_init(&f->spin, "stforget");
+		os_cv_init(&f->cv, "stforget");
+		os_spin_enter(&f->spin);
+		(void)os_cv_timedwait(&f->cv, &f->spin, 1);
+		os_spin_exit(&f->spin);
+		os_free(f, sizeof(*f));
+	}
+}
+
+/*
+ * Two locks released in the order they were taken.
+ */
+static void
+st_crossed(void)
+{
+	os_spin_t a, b;
+
+	os_spin_init(&a, "sta");
+	os_spin_init(&b, "stb");
+	os_spin_enter(&a);
+	os_spin_enter(&b);
+	ST_CHECK(!os_spin_tryenter(&a));
+	os_spin_exit(&a);
+	ST_CHECK(!os_spin_owned(&a));
+	ST_CHECK(os_spin_owned(&b));
+	os_spin_exit(&b);
+	NB_ASSERT_SLEEPABLE();
 }
 
 /*
@@ -556,6 +612,8 @@ nb_selftest(const char *device)
 	printf("xfs selftest: start\n");
 	st_alloc();
 	st_locks();
+	st_crossed();
+	st_forget();
 	st_cv();
 	st_parallel(st_tls_thread, NULL);
 	st_rcu();

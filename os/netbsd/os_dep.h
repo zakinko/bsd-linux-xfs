@@ -43,7 +43,7 @@ int	vsnprintf(char *, size_t, const char *, va_list) __printflike(3, 0);
 #endif
 
 typedef struct { uintptr_t nb_w[NB_MUTEX_WORDS]; } os_mutex_t;
-typedef struct { uintptr_t nb_w[NB_MUTEX_WORDS]; } os_spin_t;
+typedef struct { void *volatile nb_owner; } os_spin_t;	/* a CPU */
 typedef struct { uintptr_t nb_w[3]; } os_cv_t;
 typedef struct { volatile unsigned int nb_done; } os_once_t;
 

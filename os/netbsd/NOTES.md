@@ -11,9 +11,11 @@ run is `os_*.c`, by the self-test in this directory.  Names starting with
   SOFTINT_BIO when it is called from a hard interrupt, and otherwise directly
   in the thread of the driver, `vnd` for one.  A completion function may
   therefore run in either and must not sleep in both.
-* A mutex made for an IPL below IPL_VM is adaptive, and may put its caller to
-  sleep.  XFS takes spin locks inside RCU read sections, where preemption is
-  off.  So all spin locks are at IPL_VM.
+* Spin locks are not `kmutex_t`.  Linux frees memory with locks in it and
+  initializes them again, and LOCKDEBUG panics at that.  Ours are one word
+  and count in `ci_mtx_count` like those of `kern/kern_mutex.c`.  They block
+  IPL_VM, as kmem and pools do.  (A `kmutex_t` below IPL_VM would be adaptive
+  and might sleep, which XFS does not expect inside an RCU reader.)
 * RCU: a reader disables preemption, and `xc_barrier(0)` waits until every CPU
   has run a thread of the lowest priority, which it cannot do inside a reader.
 * No list of functions is called when memory runs short.  ZFS

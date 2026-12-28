@@ -23,7 +23,6 @@
 #include "../../port/os_vfs.h"
 
 CTASSERT(sizeof(kmutex_t) <= sizeof(os_mutex_t));
-CTASSERT(sizeof(kmutex_t) <= sizeof(os_spin_t));
 CTASSERT(sizeof(kcondvar_t) <= sizeof(os_cv_t));
 
 /*
@@ -38,6 +37,9 @@ CTASSERT(sizeof(kcondvar_t) <= sizeof(os_cv_t));
 
 /* Nanoseconds to ticks: at least one, since zero means for ever. */
 int	 nb_ticks(uint64_t nsec);
+
+void	 nb_sync_init(void);
+void	 nb_sync_fini(void);
 
 int	 nb_mem_init(void);
 void	 nb_mem_fini(void);

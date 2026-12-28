@@ -6,19 +6,40 @@
 /*
  * Locks and condition variables.
  *
- * os_spin_t is a spin mutex at IPL_VM.  I/O completion itself would do with
- * less: biodone() hands anything that arrives in a hardware interrupt to a
- * SOFTINT_BIO soft interrupt before it calls b_iodone (vfs_bio.c), and
- * callouts run in one too.  But any level below IPL_VM makes mutex_init
- * choose an adaptive mutex, and to wait for one of those is to sleep.  XFS
- * takes spin locks inside RCU readers, which must not sleep, because
- * os_rcu_synchronize would then miss them.  IPL_VM is the lowest level that
- * spins, and kmem and pool caches may still be used under it.
+ * Spin locks are our own.  Linux has nothing to undo an init, so memory goes
+ * back with locks in it, and is used again; a kernel with LOCKDEBUG panics
+ * when that happens to a kmutex_t.  They share the count of spin mutexes held
+ * by this CPU with mutex(9), so both kinds may be released in any order, and
+ * the scheduler panics if somebody sleeps with one of ours as well.
+ *
+ * They block IPL_VM.  I/O completion itself would do with less: biodone()
+ * hands anything that arrives in a hardware interrupt to a SOFTINT_BIO soft
+ * interrupt before it calls b_iodone (vfs_bio.c), and callouts run in one
+ * too.  But IPL_VM is what kmem and pool caches use, which are called with
+ * these locks held.
+ *
+ * A condition variable needs a kmutex_t to sleep.  It gets one of a few that
+ * are picked by address.  Whoever waits takes it before he gives up the spin
+ * lock, and whoever wakes takes it too, so no wakeup falls in between.
  */
 
 #include <sys/cdefs.h>
 
 #include "nb_impl.h"
+
+#include <sys/atomic.h>
+#include <sys/cpu.h>
+#include <sys/intr.h>
+#include <sys/lock.h>
+
+#define NB_NCVLOCK	64		/* a power of two */
+
+/* Spins until the holder must be dead or wait for us; some tens of seconds. */
+#define NB_SPINOUT	0x20000000U
+
+static struct {
+	kmutex_t	 lock;
+} __aligned(COHERENCY_UNIT) nb_cvlock[NB_NCVLOCK];
 
 static inline kmutex_t *
 nb_mutex(os_mutex_t *m)
@@ -27,18 +48,37 @@ nb_mutex(os_mutex_t *m)
 	return (kmutex_t *)m;
 }
 
-static inline kmutex_t *
-nb_spin(os_spin_t *s)
-{
-
-	return (kmutex_t *)s;
-}
-
 static inline kcondvar_t *
 nb_cv(os_cv_t *cv)
 {
 
 	return (kcondvar_t *)cv;
+}
+
+static inline kmutex_t *
+nb_cvlock_of(os_cv_t *cv)
+{
+	const uintptr_t a = (uintptr_t)cv;
+
+	return &nb_cvlock[((a >> 4) ^ (a >> 12)) & (NB_NCVLOCK - 1)].lock;
+}
+
+void
+nb_sync_init(void)
+{
+	int i;
+
+	for (i = 0; i < NB_NCVLOCK; i++)
+		mutex_init(&nb_cvlock[i].lock, MUTEX_DEFAULT, IPL_VM);
+}
+
+void
+nb_sync_fini(void)
+{
+	int i;
+
+	for (i = 0; i < NB_NCVLOCK; i++)
+		mutex_destroy(&nb_cvlock[i].lock);
 }
 
 void
@@ -84,51 +124,105 @@ os_mutex_owned(os_mutex_t *m)
 	return mutex_owned(nb_mutex(m)) != 0;
 }
 
+/*
+ * The first spin lock taken on a CPU remembers the level to go back to, and
+ * the last one released goes back.  See MUTEX_SPIN_SPLRAISE in kern_mutex.c.
+ */
+static inline void
+nb_spin_block(void)
+{
+	const int s = splvm();
+	struct cpu_info *ci = curcpu();
+
+	if (ci->ci_mtx_count-- == 0)
+		ci->ci_mtx_oldspl = s;
+	__insn_barrier();
+}
+
+static inline void
+nb_spin_unblock(void)
+{
+	struct cpu_info *ci = curcpu();
+	const int s = ci->ci_mtx_oldspl;
+
+	__insn_barrier();
+	if (++ci->ci_mtx_count == 0)
+		splx(s);
+}
+
+static inline bool
+nb_spin_grab(os_spin_t *s)
+{
+
+	if (atomic_cas_ptr(&s->nb_owner, NULL, curcpu()) != NULL)
+		return false;
+	membar_acquire();
+	return true;
+}
+
 void
 os_spin_init(os_spin_t *s, const char *name)
 {
 
-	mutex_init(nb_spin(s), MUTEX_DEFAULT, IPL_VM);
+	s->nb_owner = NULL;
 }
 
 void
 os_spin_destroy(os_spin_t *s)
 {
 
-	mutex_destroy(nb_spin(s));
+	KASSERT(s->nb_owner == NULL);
 }
 
 void
 os_spin_enter(os_spin_t *s)
 {
+	unsigned int spins = 0;
 
-	mutex_spin_enter(nb_spin(s));
+	nb_spin_block();
+	KASSERTMSG(!os_spin_owned(s), "spin lock %p is ours already", s);
+	while (!nb_spin_grab(s)) {
+		while (atomic_load_relaxed(&s->nb_owner) != NULL) {
+			SPINLOCK_BACKOFF_HOOK;
+			if (++spins == NB_SPINOUT)
+				panic("xfs: spin lock %p stays held", s);
+		}
+	}
 }
 
 bool
 os_spin_tryenter(os_spin_t *s)
 {
 
-	return mutex_tryenter(nb_spin(s)) != 0;
+	nb_spin_block();
+	if (nb_spin_grab(s))
+		return true;
+	nb_spin_unblock();
+	return false;
 }
 
 void
 os_spin_exit(os_spin_t *s)
 {
 
-	mutex_spin_exit(nb_spin(s));
+	KASSERTMSG(os_spin_owned(s), "spin lock %p is not ours", s);
+	atomic_store_release(&s->nb_owner, NULL);
+	nb_spin_unblock();
 }
 
 /*
- * A spin mutex does not know its owner.  This says that somebody holds it,
- * so it can only be used to assert that the lock is held, never that it is
- * not.
+ * Whoever holds a spin lock stays on his CPU, and nobody else runs there who
+ * could ask.
  */
 bool
 os_spin_owned(os_spin_t *s)
 {
+	bool owned;
 
-	return mutex_owned(nb_spin(s)) != 0;
+	kpreempt_disable();
+	owned = atomic_load_relaxed(&s->nb_owner) == curcpu();
+	kpreempt_enable();
+	return owned;
 }
 
 /* The name is not copied. */
@@ -146,12 +240,34 @@ os_cv_destroy(os_cv_t *cv)
 	cv_destroy(nb_cv(cv));
 }
 
+/* From the spin lock to the lock that the wait gives up, and back. */
+static kmutex_t *
+nb_wait_begin(os_cv_t *cv, os_spin_t *s)
+{
+	kmutex_t *lock = nb_cvlock_of(cv);
+
+	KASSERTMSG(!cpu_softintr_p(), "waiting in a completion");
+	KASSERTMSG(curlwp->l_nopreempt == 0, "waiting in an RCU reader");
+	mutex_spin_enter(lock);
+	os_spin_exit(s);
+	return lock;
+}
+
+static void
+nb_wait_end(kmutex_t *lock, os_spin_t *s)
+{
+
+	mutex_spin_exit(lock);
+	os_spin_enter(s);
+}
+
 void
 os_cv_wait(os_cv_t *cv, os_spin_t *s)
 {
+	kmutex_t *lock = nb_wait_begin(cv, s);
 
-	KASSERT(!kpreempt_disabled());
-	cv_wait(nb_cv(cv), nb_spin(s));
+	cv_wait(nb_cv(cv), lock);
+	nb_wait_end(lock, s);
 }
 
 int
@@ -171,29 +287,41 @@ nb_ticks(uint64_t nsec)
 bool
 os_cv_timedwait(os_cv_t *cv, os_spin_t *s, uint64_t nsec)
 {
+	kmutex_t *lock = nb_wait_begin(cv, s);
+	int error;
 
-	KASSERT(!kpreempt_disabled());
-	return cv_timedwait(nb_cv(cv), nb_spin(s), nb_ticks(nsec)) == 0;
+	error = cv_timedwait(nb_cv(cv), lock, nb_ticks(nsec));
+	nb_wait_end(lock, s);
+	return error == 0;
 }
 
 bool
 os_cv_wait_sig(os_cv_t *cv, os_spin_t *s)
 {
+	kmutex_t *lock = nb_wait_begin(cv, s);
+	int error;
 
-	KASSERT(!kpreempt_disabled());
-	return cv_wait_sig(nb_cv(cv), nb_spin(s)) == 0;
+	error = cv_wait_sig(nb_cv(cv), lock);
+	nb_wait_end(lock, s);
+	return error == 0;
 }
 
 void
 os_cv_signal(os_cv_t *cv)
 {
+	kmutex_t *lock = nb_cvlock_of(cv);
 
+	mutex_spin_enter(lock);
 	cv_signal(nb_cv(cv));
+	mutex_spin_exit(lock);
 }
 
 void
 os_cv_broadcast(os_cv_t *cv)
 {
+	kmutex_t *lock = nb_cvlock_of(cv);
 
+	mutex_spin_enter(lock);
 	cv_broadcast(nb_cv(cv));
+	mutex_spin_exit(lock);
 }
