@@ -14,7 +14,7 @@ make_root() {
 	for p in mount_xfs manifest patchdev; do
 		sudo cp "$(dirname "$1")/$p" "$mnt/bin/"
 	done
-	sudo mkdir "$mnt/out" "$mnt/mnt" "$mnt/mnt2"
+	sudo mkdir -p "$mnt/out" "$mnt/mnt" "$mnt/mnt2"
 	[ ! -d extra ] || sudo cp -R extra "$mnt/extra"
 	: > root.img
 	truncate -s 2G root.img
