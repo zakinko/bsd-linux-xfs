@@ -1,0 +1,60 @@
+# Do what README.md says about NetBSD, with a release and its own kernel.
+name: readme
+
+on:
+  push:
+    branches: [main, netbsd-finish]
+    paths:
+      - 'README.md'
+      - 'os/netbsd/module/**'
+      - 'os/netbsd/mount_xfs/**'
+      - 'os/netbsd/ci/readme.sh'
+      - '.github/workflows/readme.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: readme-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  readme:
+    runs-on: ubuntu-latest # as in user.yml, for a mkfs.xfs that is new
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make a file system
+        run: |
+          sudo apt-get -q update && sudo apt-get -qy install xfsprogs
+          sh os/netbsd/ci/readme.sh "Make a file system"
+      - name: NetBSD
+        uses: vmactions/netbsd-vm@v1.5.5
+        with:
+          release: '11.1'
+          usesh: true
+          run: |
+            set -ex
+            uname -a
+            sh os/netbsd/ci/readme.sh Build
+            sh os/netbsd/ci/readme.sh Mount
+            mount | grep /mnt
+            cp -Rp /usr/share/man /mnt/man
+            echo hello > /mnt/hello
+            sh os/netbsd/ci/readme.sh Unmount
+            sh os/netbsd/ci/readme.sh Mount
+            diff -r /usr/share/man /mnt/man
+            ls -l /mnt
+            sh os/netbsd/ci/readme.sh Unmount
+            dmesg | tail -20
+            rm -f syssrc.tgz
+      - name: Look at it on Linux
+        run: |
+          xfs_repair -n xfs.img
+          sudo modprobe xfs ||
+              sudo apt-get -qy install "linux-modules-extra-$(uname -r)"
+          sudo mount -o loop,ro xfs.img /mnt
+          [ "$(cat /mnt/hello)" = hello ]
+          ls /mnt/man | head
+          sudo umount /mnt
