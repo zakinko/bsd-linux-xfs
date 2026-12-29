@@ -80,8 +80,10 @@ jobs:
         run: |
           sudo DAMAGE=60 timeout 2700 sh os/user/tests/crash.sh \
               obj-san/xfsrw crash ${{ github.run_number }}${{ matrix.n }}7 6 -m metadir=1 -n parent=1 -i exchange=1
-      - name: See that Linux has no end with the same log either
-        if: matrix.n == 1
+      # A job each: what the kernel hangs with stays until the end.
+      - name: See that Linux has no end with the same logs either
+        if: matrix.n <= 2
         run: |
-          sudo DAMAGE=length timeout 900 sh os/user/tests/crash.sh \
-              obj-san/xfsrw length ${{ github.run_number }}5 1
+          sudo DAMAGE=${{ matrix.n == 1 && 'length' || 'lsn' }} timeout 900 \
+              sh os/user/tests/crash.sh \
+              obj-san/xfsrw forged ${{ github.run_number }}5 1

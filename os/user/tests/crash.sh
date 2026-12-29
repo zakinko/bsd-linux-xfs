@@ -13,7 +13,8 @@
 # load, once for each state.
 #
 # With DAMAGE set each log is replayed so many times with corrupt_log.py, and
-# nothing is compared.  DAMAGE=length is the one that XFS never ends with.
+# nothing is compared.  DAMAGE=length and DAMAGE=lsn are those XFS never ends
+# with.
 #
 # What the logs hold is counted in directory/items.
 

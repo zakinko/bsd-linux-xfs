@@ -8,10 +8,11 @@
 # sanitizer complain, or go on forever.
 #
 # usage: corrupt_log.py xfsrw image rounds [seed]
-#	 corrupt_log.py xfsrw image length
+#	 corrupt_log.py xfsrw image length | lsn
 #
 # The second makes one log that XFS is known never to finish with, and has the
-# kernel of this machine, which is Linux, try the same.  Needs root.
+# kernel of this machine, which is Linux, try the same.  Needs root.  So does
+# the first if there is no end: it is no failure if Linux has none either.
 #
 # In two of three rounds the checksums of the records are put right again, as
 # somebody would who means harm.  Then the damage is to what the operations in
@@ -155,6 +156,15 @@ def forge_length(f, start, live):
     return False
 
 
+def forge_lsn(f, start, live):
+    """Have the last record say that it is far ahead of where it is."""
+    r = max(live, key=lambda r: r.lsn)
+    r.head[16:20] = struct.pack(">I", 0xf723)
+    f.seek(start + r.at)
+    f.write(r.pack())
+    return True
+
+
 def one_round(rnd, f, start, live):
     """Returns what was done."""
     how = rnd.randrange(3)
@@ -227,10 +237,12 @@ def recover(xfsrw, img):
     return subprocess.CompletedProcess(p.args, p.returncode, stacks, text)
 
 
-def waits_for_memory(stacks):
-    """Who in xfs/ asks for so much that it will never get it, if any."""
+def waits_for(stacks):
+    """Who in xfs/ waits for what it will never get, if any: so much memory,
+    or space in the log."""
     m = re.search(r"\bxport_memory_wait \(.*\n#\d+ .* at (xfs/\S+:\d+)",
-                  stacks)
+                  stacks) or \
+        re.search(r"\bxlog_grant_head_wait \(.* at (xfs/\S+:\d+)", stacks)
     return m and m.group(1)
 
 
@@ -251,30 +263,38 @@ def place(stderr):
     return re.sub(r"^.*/(?=(?:xfs|port|os)/)", "", m.group(1))
 
 
-def linux_ends(img):
-    """Does the kernel come to an end with this one?  Says what it did."""
-    where = tempfile.mkdtemp()
-    p = subprocess.Popen(["mount", "-t", "xfs", "-o", "loop,nouuid", img,
-                          where], stdin=subprocess.DEVNULL,
+def ends(what, argv):
+    """Does this command of the kernel's come to an end?"""
+    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         status = p.wait(timeout=120)
     except subprocess.TimeoutExpired:
         with open("/proc/%d/stack" % p.pid) as f:
-            print("Linux %s: no end\n%s" % (os.uname().release, f.read()))
-        return False
-    print("Linux %s: mount ends with status %d" % (os.uname().release, status))
+            print("Linux %s: %s: no end\n%s" %
+                  (os.uname().release, what, f.read()), flush=True)
+        return None
+    print("Linux %s: %s ends with status %d" %
+          (os.uname().release, what, status), flush=True)
+    return status
+
+
+def linux_ends(img):
+    """Does the kernel come to an end with this one?  Says what it did."""
+    where = tempfile.mkdtemp()
+    status = ends("mount", ["mount", "-t", "xfs", "-o", "loop,nouuid", img,
+                            where])
     if status == 0:
-        subprocess.run(["umount", where], check=True)
-    return True
+        status = ends("umount", ["umount", where])
+    return status is not None
 
 
-def try_length(xfsrw, img, start, live):
-    victim = img + ".length"
+def try_forged(xfsrw, img, start, live, forge):
+    victim = img + ".forged"
     subprocess.run(["cp", "--sparse=always", img, victim], check=True)
     with open(victim, "r+b") as f:
-        if not forge_length(f, start, live):
-            sys.exit("no inode in this log")
+        if not forge(f, start, live):
+            sys.exit("nothing to forge in this log")
     # before we touch it
     subprocess.run(["cp", "--sparse=always", victim, victim + ".linux"],
                    check=True)
@@ -282,13 +302,28 @@ def try_length(xfsrw, img, start, live):
     if r.stdout is None:
         print("we end with status %d, %s" % (r.returncode, place(r.stderr)))
     else:
-        print("we: no end, by %s" % waits_for_memory(r.stdout))
+        print("we: no end, by %s" % waits_for(r.stdout))
     linux_ends(victim + ".linux")
     os.unlink(victim)
 
 
+def linux_as_well(img, seed, start, live):
+    """The same damage again, for the kernel."""
+    victim = img + ".linux%d" % seed
+    subprocess.run(["cp", "--sparse=always", img, victim], check=True)
+    with open(victim, "r+b") as f:
+        one_round(random.Random(seed), f, start, live)
+    if not linux_ends(victim):
+        return True     # it still has the file
+    os.unlink(victim)
+    return False
+
+
 def stopped(number, frame):
     sys.exit("stopped by signal %d" % number)
+
+
+FORGE = {"length": forge_length, "lsn": forge_lsn}
 
 
 def main():
@@ -303,8 +338,8 @@ def main():
     print("%d records to replay" % len(live), flush=True)
     if not live:
         return
-    if rounds == "length":
-        return try_length(xfsrw, img, start, live)
+    if rounds in FORGE:
+        return try_forged(xfsrw, img, start, live, FORGE[rounds])
     signal.signal(signal.SIGTERM, stopped)
     rounds = int(rounds)
     tally, bad = {}, 0
@@ -326,9 +361,11 @@ def main():
         if r.stdout is None:
             longest = max(longest, (took, i))
         if r.stdout is not None:
-            where = waits_for_memory(r.stdout)
-            if what != "bytes" and where:
-                key = what, "believed for ever by " + where
+            where = waits_for(r.stdout)
+            if what != "bytes" and where and \
+                    linux_as_well(img, i, start, live):
+                key = what, "believed for ever by " + where + \
+                    ", by Linux as well"
                 tally[key] = tally.get(key, 0) + 1
                 continue
             print("seed %d: %s: no end" % (i, what))
