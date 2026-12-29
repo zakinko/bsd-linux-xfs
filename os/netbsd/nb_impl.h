@@ -28,11 +28,14 @@ CTASSERT(sizeof(kcondvar_t) <= sizeof(os_cv_t));
 /*
  * A thread that reads under os_rcu_enter has preemption disabled, which
  * ASSERT_SLEEPABLE does not look at.  If it slept, os_rcu_synchronize would
- * not wait for it.
+ * not wait for it.  kpreempt_disabled() may only be asked with preemption
+ * disabled: it looks at the CPU, which may have become another one by then, in
+ * the middle of an interrupt.
  */
 #define NB_ASSERT_SLEEPABLE() do {					\
 	ASSERT_SLEEPABLE();						\
-	KASSERTMSG(!kpreempt_disabled(), "sleeping in an RCU reader");	\
+	KASSERTMSG(curlwp->l_nopreempt == 0,				\
+	    "sleeping in an RCU reader, %d", curlwp->l_nopreempt);	\
 } while (0)
 
 /* Nanoseconds to ticks: at least one, since zero means for ever. */
