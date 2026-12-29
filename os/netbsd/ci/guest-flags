@@ -16,7 +16,7 @@ is() {
 	[ "$1" = "$2" ] || fail "$3: '$1' and not '$2'"
 }
 flags() {
-	stat -f %Sf "$1"
+	ls -lod "$1" | awk '{ print $5 }'
 }
 # refused WHY COMMAND...
 refused() {
@@ -54,7 +54,7 @@ refused "$denied" chown 1002 $m/own
 refused "$denied" touch $m/own
 refused "$denied" sh -c ": > $m/own"
 refused "$denied" setfacl -m u:1002:rw $m/own
-refused "$denied" setextattr user name value $m/own
+refused "$denied" setextattr user user.name value $m/own
 is "$(cat $m/own)" a "unchanged"
 chflags noschg $m/own || fail noschg
 echo b >> $m/own || fail "write after noschg"
