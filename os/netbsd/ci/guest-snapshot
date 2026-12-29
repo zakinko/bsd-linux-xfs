@@ -41,8 +41,10 @@ before=$(sum)
 echo "T snapshot: $before"
 rm -r /mnt/before; fill /mnt/after
 dd if=/mnt/after/1 of=/mnt/new bs=1m seek=20 2> /dev/null
-# As in guest-short, somebody else has to take the memory.
-ballast 24
+# As in guest-short, somebody else has to take the memory.  But leave some:
+# fss(4) needs pages for what it saves in a file, and until it has them nothing
+# dirty can be written.  With 24 MB it came to that.
+ballast 64
 for round in 1 2 3; do
 	for f in 0 1 2; do
 		store $f $round$f
