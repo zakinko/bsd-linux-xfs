@@ -58,7 +58,8 @@ mount_xfs $disk /mnt || fail "second mount"
 MB=8
 requests 0 "store /over %d 1048576 999%d" | talk
 dd if=/dev/zero of=/var/shm/more bs=64k count=$((40 * 16)) 2> /dev/null
-rm /var/shm/more
+# rm(1) would need memory itself, and be killed.
+: > /var/shm/more
 {
 	requests 1 "write /written %d 1048576 999%d 0 1048576"
 	requests 2 "store /sparse %d 1048576 999%d"
