@@ -123,7 +123,7 @@ int
 main(int argc, char **argv)
 {
 	unsigned int i, rounds, left_out = 0, still = 0;
-	unsigned int resident = 0, during = 0;
+	unsigned int resident = 0, during = 0, early = 0;
 	long long sync_from, faults = 0;
 	char core;
 	int fd, raw, alone = 0;
@@ -172,6 +172,8 @@ main(int argc, char **argv)
 			err(1, "msync");
 		if (mincore(map + pgsz, pgsz, &core) == 0 && (core & 1) != 0)
 			resident++;
+		if (on_disk(raw, where, buf) == i)
+			early++;
 		if (!alone)
 			(void)pthread_barrier_wait(&begin);
 		spin(i % 200 * 2000LL);
@@ -191,6 +193,7 @@ main(int argc, char **argv)
 		if (on_disk(raw, where, buf) != i)
 			still++;
 	}
+	printf("written before the fsync in %u\n", early);
 	if (!alone)
 		printf("the page to read was in memory in %u, was read in "
 		    "%lld us, fsync began meanwhile in %u\n", resident,
