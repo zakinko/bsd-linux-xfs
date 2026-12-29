@@ -44,11 +44,10 @@ static void *
 reader(void *arg)
 {
 	unsigned int i, rounds = *(unsigned int *)arg;
-	static volatile unsigned char sink;
 
 	for (i = 0; i < rounds; i++) {
 		(void)pthread_barrier_wait(&begin);
-		sink = map[pgsz];
+		(void)*(volatile unsigned char *)(map + pgsz);
 		(void)pthread_barrier_wait(&end);
 	}
 	return NULL;
