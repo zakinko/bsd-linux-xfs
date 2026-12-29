@@ -11,6 +11,7 @@
 
 #include "nb_pages.h"
 
+#include <sys/fstrans.h>
 #include <sys/kauth.h>
 
 /*
@@ -40,7 +41,9 @@ nb_sync_file(struct vnode *vp)
 
 /*
  * XFS calls this with a file locked, when it is out of space, so no vnode lock
- * can be waited for.
+ * can be waited for.  Often this is a thread of XFS that fstrans knows nothing
+ * about, while the one that ran out of space waits for it.  A suspension that
+ * begins now waits for the latter, and still lets a lazy transaction in.
  */
 int
 os_mount_sync_data(struct os_mount *m)
@@ -49,6 +52,7 @@ os_mount_sync_data(struct os_mount *m)
 	struct vnode *vp;
 	int error = 0, verror;
 
+	fstrans_start_lazy(m->mp);
 	vfs_vnode_iterator_init(m->mp, &it);
 	while ((vp = vfs_vnode_iterator_next(it, nb_sync_selector,
 	    NULL)) != NULL) {
@@ -58,6 +62,7 @@ os_mount_sync_data(struct os_mount *m)
 		vrele_async(vp);
 	}
 	vfs_vnode_iterator_destroy(it);
+	fstrans_done(m->mp);
 	return error;
 }
 

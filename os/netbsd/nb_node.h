@@ -32,10 +32,7 @@ struct os_mount {
 	struct os_bdev		*bdev;
 	bool			 nocase;	/* names differ in more */
 
-	/*
-	 * The thread that writes back what the page daemon cannot, and the
-	 * faults in progress, which keep inodes in use.
-	 */
+	/* The thread that writes back what the page daemon cannot. */
 	kmutex_t		 lock;
 	kcondvar_t		 cv;
 	TAILQ_HEAD(, nb_node)	 queue;
@@ -43,7 +40,6 @@ struct os_mount {
 	bool			 pause;
 	bool			 busy;
 	bool			 stop;
-	unsigned int		 nfaults;
 };
 
 /* v_data.  genfs wants its part to be the first. */
@@ -129,7 +125,6 @@ int	 nb_writer_start(struct os_mount *);
 void	 nb_writer_stop(struct os_mount *);
 void	 nb_writer_pause(struct os_mount *, bool);
 void	 nb_writer_forget(struct nb_node *);
-void	 nb_faults_wait(struct os_mount *);
 
 /* nb_names.c */
 int	 nb_find(struct vnode *dvp, const char *name, size_t len,

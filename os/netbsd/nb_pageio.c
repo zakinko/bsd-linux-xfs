@@ -13,6 +13,7 @@
 
 #include "nb_pages.h"
 
+#include <sys/fstrans.h>
 #include <sys/kthread.h>
 #include <sys/pool.h>
 #include <sys/vnode_impl.h>
@@ -67,49 +68,42 @@ nb_memory_wait(void)
  */
 
 /*
+ * Whoever unmounts the file system keeps others out with fstrans, and genfs
+ * waits for the end of that.  It must not do so with locks of XFS held, so it
+ * is entered here first; more of the same in this thread is no wait.
+ *
  * A process can still have a file mapped whose vnode is taken away, by
  * revoke(2) or a forced unmount.  Keep the inode, but not the vnode: genfs
  * waits for it to be gone.  vmobjlock is held, and let go of in any case.
  */
 static int
-nb_fault_enter(struct vnode *vp, struct os_mount **mp, struct inode **ipp)
+nb_fault_enter(struct vnode *vp, struct mount **mpp, struct inode **ipp)
 {
-	struct nb_node *n = VTONB(vp);
+	krwlock_t *lock = vp->v_uobj.vmobjlock;
+	struct mount *mp = vp->v_mount;
+	bool gone;
 
-	if (n == NULL) {
-		rw_exit(vp->v_uobj.vmobjlock);
-		return ENOENT;
+	rw_exit(lock);
+	fstrans_start(mp);
+	rw_enter(lock, RW_WRITER);
+	gone = VTONB(vp) == NULL || vp->v_mount != mp;
+	if (!gone) {
+		*ipp = VTONB(vp)->ip;
+		nb_inode_hold(*ipp);
 	}
-	*ipp = n->ip;
-	*mp = VFSTONB(vp->v_mount);
-	mutex_enter(&(*mp)->lock);
-	(*mp)->nfaults++;
-	mutex_exit(&(*mp)->lock);
-	nb_inode_hold(n->ip);
-	rw_exit(vp->v_uobj.vmobjlock);
-	return 0;
+	rw_exit(lock);
+	if (gone)
+		fstrans_done(mp);
+	*mpp = mp;
+	return gone ? ENOENT : 0;
 }
 
 static void
-nb_fault_exit(struct os_mount *m, struct inode *ip)
+nb_fault_exit(struct mount *mp, struct inode *ip)
 {
 
 	nb_inode_rele(ip);
-	mutex_enter(&m->lock);
-	if (--m->nfaults == 0)
-		cv_broadcast(&m->cv);
-	mutex_exit(&m->lock);
-}
-
-/* No file is left, so there will not be any more. */
-void
-nb_faults_wait(struct os_mount *m)
-{
-
-	mutex_enter(&m->lock);
-	while (m->nfaults > 0)
-		cv_wait(&m->cv, &m->lock);
-	mutex_exit(&m->lock);
+	fstrans_done(mp);
 }
 
 static int
@@ -199,17 +193,17 @@ nb_vop_getpages(void *v)
 {
 	struct vop_getpages_args *ap = v;
 	const bool write = (ap->a_access_type & VM_PROT_WRITE) != 0;
-	struct os_mount *m;
+	struct mount *mp;
 	struct inode *ip;
 	int error;
 
 	if ((ap->a_flags & PGO_LOCKED) != 0)
 		return write ? EBUSY : genfs_getpages(v);
-	error = nb_fault_enter(ap->a_vp, &m, &ip);
+	error = nb_fault_enter(ap->a_vp, &mp, &ip);
 	if (error)
 		return error;
 	error = write ? nb_write_fault(ap, ip) : nb_read_fault(ap, ip);
-	nb_fault_exit(m, ip);
+	nb_fault_exit(mp, ip);
 	return error;
 }
 
@@ -707,7 +701,10 @@ nb_writer_stop(struct os_mount *m)
 	mutex_destroy(&m->lock);
 }
 
-/* A vnode it uses would keep the file system from being unmounted. */
+/*
+ * While the file system is suspended it would wait in genfs, with a vnode that
+ * the unmount needs.
+ */
 void
 nb_writer_pause(struct os_mount *m, bool pause)
 {

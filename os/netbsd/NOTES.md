@@ -193,17 +193,13 @@ memory is short.
 * chmod(2) of a file with an ACL changes its entries as well, and new files
   inherit the default ACL of the directory.  XFS leaves both to its caller.
   There is no `VOP_SETACL()`: lists are made with setextattr(8), or by Linux.
-* Suspend is not supported.  With IMNT_HAS_TRANS `vnode_if.c` puts every operation inside
-  fstrans, so `VFS_SUSPENDCTL()` keeps callers out by setting
-  FSTRANS_SUSPENDING, syncs, quiesces the log with XFS's `freeze_fs` and sets
-  FSTRANS_SUSPENDED.  XFS's own workers (inodegc, blockgc, ioends) do not come
-  through an operation.  They have to be stopped by `freeze_fs`, or enter
-  fstrans themselves; the latter only if the transaction begins and ends in
-  one thread, as fstrans belongs to a thread.
-* `fss(4)` snapshots copy old blocks through `fscow_run()`
-  (`kern/vfs_trans.c`) from `spec_strategy()`.  `os_block.c` calls the
-  device's strategy function itself and does not go through there.  Before
-  snapshots are supported, it must run `fscow_run()` for writes.
+* Suspension keeps callers out, which is enough for an unmount or an update.
+  It does not quiesce the log or stop XFS's own workers.
+* `fss(4)` snapshots do not work, and nothing refuses them: they copy old
+  blocks through `fscow_run()` (`kern/vfs_trans.c`) from `spec_strategy()`,
+  but `os_block.c` calls the device's strategy function itself.  Before they
+  can be used, it must run `fscow_run()` for writes, and the suspension must
+  call XFS's `freeze_fs`.
 
 ## 6. Block size and page size
 
@@ -246,8 +242,14 @@ Smaller than a page (sparc64 has 8 KB pages, and 1 KB blocks exist):
 * ACLs are honoured, through `genfs_can_access_acl_posix1e()`.  The group bits
   of a file with an ACL are its mask, so without the ACL the owning group could
   do more than it may.  An ACL that cannot be read denies access.
-* Unmount: stop the queue of "xfswrite", `vflush()`, which detaches all inodes,
-  wait for page faults, then `xport_unmount()`, then `os_bdev_close()`.
+* Every vnode operation runs in an fstrans transaction, and `dounmount()` and
+  an update suspend the file system first (`kern/vfs_trans.c`).  genfs begins
+  one for a page fault and for writing back.  To wait there with locks of XFS
+  held would be a deadlock, so a page fault begins it earlier, "xfswrite" pauses
+  before the suspension, and `os_mount_sync_data()`, which a thread of XFS may
+  call while a write(2) waits for it, uses a lazy one.
+* Unmount: `vflush()`, which detaches all inodes, then `xport_unmount()`, then
+  `os_bdev_close()`.
 * sync(2) starts to write and does not wait, like in the other file systems.
 * File flags cannot be changed.  There are no quotas, as
   `port/config.h` leaves them out.
