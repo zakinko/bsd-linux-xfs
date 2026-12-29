@@ -39,6 +39,12 @@ iomap_iter_finish(struct iomap_iter *it, iomap_end_t end)
 	return 0;
 }
 
+static bool
+map_covers(const struct iomap *map, loff_t pos)
+{
+	return map->offset <= pos && map->length > (u64)(pos - map->offset);
+}
+
 int
 iomap_iter_step(struct iomap_iter *it, iomap_begin_t begin, iomap_end_t end)
 {
@@ -59,8 +65,9 @@ iomap_iter_step(struct iomap_iter *it, iomap_begin_t begin, iomap_end_t end)
 	    &it->srcmap);
 	if (error < 0)
 		return error;
-	if (WARN_ON_ONCE(it->iomap.offset > it->pos ||
-	    it->iomap.length <= (u64)(it->pos - it->iomap.offset)))
+	if (WARN_ON_ONCE(!map_covers(&it->iomap, it->pos)) ||
+	    WARN_ON_ONCE(it->srcmap.type != IOMAP_HOLE &&
+	    !map_covers(&it->srcmap, it->pos)))
 		return -EIO;
 	it->mapped = true;
 	return 1;

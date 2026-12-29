@@ -117,9 +117,16 @@ typedef iomap_next_t iomap_iter_next_fn;
 static inline u64
 iomap_length(const struct iomap_iter *it)
 {
-	u64 n = it->iomap.offset + it->iomap.length - it->pos;
+	u64 end = it->iomap.offset + it->iomap.length;
 
-	return n < it->len ? n : it->len;
+	/*
+	 * New space for a shared block may reach further than the blocks it
+	 * is for; what follows them has to be looked at by itself.
+	 */
+	if (it->srcmap.type != IOMAP_HOLE &&
+	    it->srcmap.offset + it->srcmap.length < end)
+		end = it->srcmap.offset + it->srcmap.length;
+	return end - it->pos < it->len ? end - it->pos : it->len;
 }
 
 /*
