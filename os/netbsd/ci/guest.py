@@ -171,6 +171,8 @@ class Guest:
         for x in lines:
             if "Starting recovery" in x:
                 print(x, file=sys.stderr)
+        with open("daemon.log", "a") as f:
+            f.writelines(x + "\n" for x in lines if "T page daemon" in x)
         shutil.rmtree(self.dir)
         return ok, lines
 
