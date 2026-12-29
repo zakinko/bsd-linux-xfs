@@ -36,6 +36,12 @@ ballast() {
 	echo "T $free MB were free, $1 MB are left"
 }
 
+# What the page daemon has done, in all and to XFS.
+daemon() {
+	vmstat -s | sed -n 's/^ */T /; /daemon/p'
+	vmstat -e | sed -n 's/^xfs page/T page/p'
+}
+
 modload /xfs.kmod || fail modload
 set -- $job
 what=$1
@@ -46,7 +52,7 @@ shell)
 	mount_xfs $disk /mnt || fail mount
 	[ -z "$leave" ] || ballast "$leave"
 	conn 10.0.2.2 $port xfssh /mnt || fail xfssh
-	vmstat -e | sed -n 's/^xfs page/T page/p'
+	daemon
 	umount /mnt || fail umount
 	;;
 recover)

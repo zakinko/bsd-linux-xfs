@@ -7,6 +7,7 @@
 # of them.  For root on Linux.
 #
 # WHAT is	rules	what guest-rules and guest-errors do
+#		short	have it write more than there is memory for
 #		or else as for os/user/tests/rw.sh, which has guest.py in place
 #			of xfsrw and xfsread
 
@@ -20,7 +21,7 @@ tests=$here/../../user/tests
 # The root is written to by nobody, so one does for all.
 if [ ! -f root.img ]; then
 	mkdir -p extra
-	cp "$here/guest-rules" "$here/guest-errors" extra/
+	cp "$here/guest-rules" "$here/guest-errors" "$here/guest-short" extra/
 	make_root "$module" "$sets" "$here/guest-write-rc"
 	mkdir -p obj
 	for p in xfsrw xfsread; do
@@ -77,21 +78,37 @@ rules() {
 	done
 }
 
-# How many pages the page daemon wrote and left; it must have had some work.
+# How many pages the page daemon wrote and left; false if one of them is 0.
 daemon() {
 	awk '{ n[$4] += $5 }
 	    END { print "page daemon: wrote", n["wrote"] + 0, "left", \
-		n["left"] + 0; exit n["wrote"] + n["left"] == 0 }' daemon.log ||
-	    fail "memory was never short"
+		n["left"] + 0; exit !n["wrote"] || !n["left"] }' daemon.log
+}
+
+# Far more data than memory, by write(2) and by mmap(2).
+short() {
+	mkdir -p mnt
+	rm -f short.img
+	truncate -s 1G short.img
+	mkfs.xfs -q "$@" short.img
+	obj/xfsrw short.img guest-short || fail "guest-short"
+	daemon || fail "the page daemon had too little to do"
+	repair short.img
+	mount -o loop,ro,nouuid short.img mnt || { fail mount; return; }
+	for f in over sparse; do
+		cmp mnt/written mnt/$f || fail "$f"
+	done
+	[ "$(stat -c %s mnt/written)" -eq $((100 << 20)) ] || fail "size"
+	umount mnt
 }
 
 rm -f daemon.log
 touch daemon.log
 case $what in
 rules)	rules "$@";;
+short)	short "$@";;
 *)	MODEL="--bsd" sh "$tests/rw.sh" obj t "$seed" "$rounds" "$what" "$@" ||
 	    bad=1
-	[ "$what" != chaos ] || daemon
 	;;
 esac
 [ $bad -eq 0 ] || cp console.log "console-$what.log"

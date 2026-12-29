@@ -181,6 +181,9 @@ jobs:
           branch: ${{ matrix.branch }}
       - name: Rules
         run: sudo sh os/netbsd/ci/write.sh kernel/nb/netbsd kernel/out/xfs.kmod sets 0 rules 1 ${{ matrix.mkfs }}
+      - name: Short of memory
+        if: ${{ !cancelled() }}
+        run: sudo sh os/netbsd/ci/write.sh kernel/nb/netbsd kernel/out/xfs.kmod sets 0 short 1 ${{ matrix.mkfs }}
       - name: Run
         if: ${{ !cancelled() }}
         run: sudo sh os/netbsd/ci/write.sh kernel/nb/netbsd kernel/out/xfs.kmod sets "${SEED}000" run 4 ${{ matrix.mkfs }}
