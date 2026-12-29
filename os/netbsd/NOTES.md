@@ -205,7 +205,9 @@ memory is short.
   recovery.  A copy of one can.  `fscow_run()` (`kern/vfs_trans.c`), which saves
   the old blocks, is called by `spec_strategy()`, so all that `os_block.c`
   writes goes through it.  It refuses the page daemon, for which a thread of the
-  device writes.
+  device writes.  When all memory is taken by dirty pages, the system
+  hangs: they cannot be written before fss(4) has saved what they replace, and
+  its thread waits for pages to do so in its file.
 
 ## 6. Block size and page size
 

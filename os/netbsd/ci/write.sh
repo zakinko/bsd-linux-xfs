@@ -69,6 +69,7 @@ rules() {
 	make_image "$@"
 	obj/xfsrw rules.img guest-snapshot || fail "guest-snapshot"
 	repair rules.img
+	make_image "$@"
 	obj/xfsrw rules.img guest-rules || fail "guest-rules"
 	repair rules.img
 	mount -o loop,ro,nouuid rules.img mnt || { fail mount; return; }
