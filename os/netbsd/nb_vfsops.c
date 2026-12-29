@@ -362,6 +362,14 @@ static int
 nb_vfs_sync(struct mount *mp, int waitfor, kauth_cred_t cred)
 {
 
+	/*
+	 * fss(4) suspends the file system, has it written, and wants to be told
+	 * of every write from then on, by fscow_run().  os_block.c does not do
+	 * that, and the log would have to be empty as well.  Nobody else who
+	 * has it suspended comes here but the unmount.
+	 */
+	if (fstrans_is_owner(mp) && (mp->mnt_iflag & IMNT_UNMOUNT) == 0)
+		return EOPNOTSUPP;
 	/* The files have the syncer, and XFS has its own for the log. */
 	if (waitfor == MNT_LAZY || (mp->mnt_flag & MNT_RDONLY) != 0)
 		return 0;
