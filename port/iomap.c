@@ -248,7 +248,24 @@ iomap_file_unshare(struct inode *ip, loff_t pos, loff_t len,
 	return error;
 }
 
-/* The start and the end are those of blocks. */
+/*
+ * Space that stays reserved needs dirty data, as only writing that back turns
+ * it into blocks.  Both callers are on their way out with an error, so there
+ * is nothing to do about another one.
+ */
+static void
+keep_reserved(struct inode *ip, struct os_vnode *vn, loff_t start, loff_t end)
+{
+	end = min_t(loff_t, end, i_size_read(ip));
+	if (start < end)
+		(void)os_vn_redirty(vn, start, end);
+}
+
+/*
+ * The start and the end are those of blocks.  Data that is being written looks
+ * dirty too, but may have been sent to the disk before the space was reserved,
+ * and is clean soon.
+ */
 void
 iomap_write_delalloc_release(struct inode *ip, loff_t start, loff_t end,
     unsigned int flags, struct iomap *map,
@@ -263,6 +280,7 @@ iomap_write_delalloc_release(struct inode *ip, loff_t start, loff_t end,
 		dend = end;
 		if (!os_vn_next_dirty(vn, &dstart, &dend))
 			dstart = dend = end;
+		keep_reserved(ip, vn, max_t(loff_t, start, dstart), dend);
 		dstart &= ~mask;
 		dend = (dend + mask) & ~mask;
 		if (dstart > start)
@@ -284,6 +302,7 @@ iomap_page_mkwrite(struct vm_fault *vmf, iomap_next_t next, void *private)
 		.flags	= IOMAP_WRITE | IOMAP_FAULT,
 		.private = private
 	};
+	struct os_vnode *vn;
 	int error;
 
 	if (it.pos >= size)
@@ -293,6 +312,12 @@ iomap_page_mkwrite(struct vm_fault *vmf, iomap_next_t next, void *private)
 		it.processed = iomap_length(&it);
 	if (error == 0)
 		error = -vmf->ready(vmf->arg);
+	/* XFS does not give back what it reserved for the first blocks. */
+	if (error != 0 && it.pos > vmf->pos &&
+	    (vn = iomap_vnode(ip)) != NULL) {
+		keep_reserved(ip, vn, vmf->pos, it.pos);
+		xport_inode_exit(ip);
+	}
 	vmf->error = error;
 	return vmf_fs_error(error);
 }

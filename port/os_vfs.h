@@ -107,7 +107,9 @@ struct os_uio;
  * if the program's memory is not there.
  *
  * os_vn_zero clears a range, os_vn_redirty leaves it as it is.  Either way it
- * is read if need be and is dirty afterwards, as with os_vn_write.
+ * is read if need be and is dirty afterwards, as with os_vn_write.  When a
+ * write fault fails half way, os_vn_redirty is also called with the locks of
+ * xport_write_fault only.
  *
  * os_vn_next_dirty finds the first data at or after *start and before *end
  * that is dirty or being written, and sets *start and *end to it, or to more
