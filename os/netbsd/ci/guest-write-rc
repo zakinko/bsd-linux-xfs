@@ -8,7 +8,7 @@ PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
 (cd /dev && sh MAKEDEV ld0 ld1 ld2 > /dev/null 2>&1)
 mount_ext2fs -o update,rw /dev/ld0d / || echo "T FAIL cannot write to the root"
 mount -t tmpfs tmpfs /var/shm
-sysctl -w ddb.onpanic=0 ddb.tee_msgbuf=1 > /dev/null 2>&1
+sysctl -w ddb.onpanic=0 ddb.tee_msgbuf=1 ddb.lines=0 > /dev/null 2>&1
 echo "T $(uname -v)"
 
 fail() {

@@ -437,10 +437,12 @@ write_present(int fd, off_t pos, size_t len, unsigned long seed, bool append,
 	ssize_t done;
 	int error = 0;
 
-	map = mmap(NULL, all, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
+	/* PaX lets nobody have more rights later than at first. */
+	map = mmap(NULL, all, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE,
+	    -1, 0);
 	if (map == MAP_FAILED)
 		return errno;
-	if (size > 0 && mprotect(map, size, PROT_READ | PROT_WRITE) == -1)
+	if (mprotect(map + size, all - size, PROT_NONE) == -1)
 		err(1, "mprotect");
 	data = map + size - present;
 	pattern(data, seed, present);

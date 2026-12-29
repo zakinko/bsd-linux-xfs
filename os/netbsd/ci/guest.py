@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import nbd  # noqa: E402
@@ -66,8 +67,11 @@ class Guest:
 
     def command(self):
         opts = ["qemu-system-x86_64", "-M", "q35", "-smp", "4",
-                "-m", "1024", "-display", "none", "-monitor", "none",
-                "-no-reboot", "-serial", "file:" + self.console,
+                "-m", "1024", "-display", "none", "-no-reboot",
+                "-monitor", "unix:%s/mon,server=on,wait=off" % self.dir,
+                "-chardev", "socket,id=con,path=%s/con,server=on,wait=off,"
+                "logfile=%s" % (self.dir, self.console),
+                "-serial", "chardev:con",
                 "-kernel", os.environ["KERNEL"],
                 "-append", "console=com root=ld0d rw",
                 "-nic", "user,model=virtio-net-pci"]
@@ -91,10 +95,29 @@ class Guest:
                 break
         else:
             print("the guest took too long", file=sys.stderr)
+            self.look()
         if not self.disk.failed.is_set():
             self.disk.failed.wait(3)    # for the rest of what it says
         self.killed = True
         self.p.kill()
+
+    def look(self):
+        """What all threads of a guest that hangs wait for."""
+        def talk(name):
+            s = socket.socket(socket.AF_UNIX)
+            s.connect(self.dir + "/" + name)
+            return s
+        with talk("con") as con, talk("mon") as mon:
+            mon.sendall(b"chardev-send-break con\n")
+            time.sleep(2)
+            con.sendall(b"ps/l\r")
+            time.sleep(5)
+            table = self.log().rsplit("ps/l", 1)[-1]
+            for lwp in re.findall(r" (f{4}[0-9a-f]{12}) ", table):
+                con.sendall(b"bt/a 0x%s\r" % lwp.encode())
+                time.sleep(0.2)
+            time.sleep(2)
+        shutil.copy(self.console, "console-hang.log")
 
     def log(self):
         try:
