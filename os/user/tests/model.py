@@ -10,6 +10,7 @@
 #
 #	--seed n	the same number gives the same operations
 #	--ops n		how many in each thread
+#	--seconds n	stop after that time, if they are not done by then
 #	--threads n	each works in a directory of its own
 #	--dir name	prefix of these directories, which must be new
 #	--crash n	have the power fail after n writes; then the model that
@@ -34,6 +35,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 import zlib
 
 KEEP, PUNCH, COLLAPSE, ZERO, INSERT, UNSHARE = 1, 2, 8, 16, 32, 64
@@ -178,6 +180,7 @@ class Thread:
         self.serial = 0
         self.log = []
         self.nospace = 0
+        self.done = 0
         self.features = args.features
         self.ops = []
         for n in dir(self):
@@ -194,6 +197,12 @@ class Thread:
         self.log[-1] += " = %d %s" % (r[0], b" ".join(r[1]).decode())
         del self.log[:-40]
         return r
+
+    def turns(self):
+        end = time.monotonic() + self.args.seconds
+        while self.done < self.args.ops and time.monotonic() < end:
+            self.done += 1
+            yield self.done
 
     def fail(self, what):
         raise Failed("thread %d: %s\n\t%s" % (self.n, what,
@@ -716,7 +725,7 @@ class Thread:
 
     def run(self):
         self.expect(True, "mknod", self.top, stat.S_IFDIR | 0o755, 0, 0)
-        for i in range(self.args.ops):
+        for i in self.turns():
             self.rnd.choice(self.ops)()
         for slot in self.held:
             self.expect(True, "drop", slot)
@@ -750,7 +759,7 @@ class Chaos(Thread):
         self.top = "/" + self.args.dir
         self.names()
         self.ask("mknod", self.top, stat.S_IFDIR | 0o755, 0, 0)
-        for i in range(self.args.ops):
+        for i in self.turns():
             try:
                 self.rnd.choice(self.ops)()
             except (TypeError, IndexError, KeyError):
@@ -832,6 +841,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--ops", type=int, default=1000)
+    p.add_argument("--seconds", type=float, default=float("inf"))
     p.add_argument("--threads", type=int, default=4)
     p.add_argument("--dir", default="t")
     p.add_argument("--crash", type=int, default=0)
@@ -879,6 +889,8 @@ def main():
         print("pager:", b" ".join(sh.ask(0, "pager")[1]).decode())
     except Stopped:
         pass
+    if args.seconds != float("inf"):
+        print("operations:", sum(t.done for t in threads))
     status = sh.close()
     for e in errors:
         print("FAILED:", e)
