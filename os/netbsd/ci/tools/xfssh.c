@@ -207,12 +207,16 @@ find(struct worker *w, const char *arg, struct target *t)
 	return t->fd == -1 ? EBADF : 0;
 }
 
-/* A new descriptor, which is closed again after the operation. */
+/*
+ * A new descriptor, which is closed again after the operation.  The name may be
+ * that of a FIFO, and nobody is at its other end to wait for.
+ */
 static int
 open_target(const struct target *t, int flags, int *fdp)
 {
 
-	*fdp = t->fd != -1 ? dup(t->fd) : open(t->path, flags | O_NOFOLLOW);
+	*fdp = t->fd != -1 ? dup(t->fd) :
+	    open(t->path, flags | O_NOFOLLOW | O_NONBLOCK);
 	return result(*fdp);
 }
 
@@ -471,11 +475,11 @@ file_write(struct worker *w, const struct target *t, char **argv,
 	if (error != 0)
 		return error;
 	if (t->fd != -1 && (flags & WRITE_APPEND) != 0)
-		(void)fcntl(fd, F_SETFL, O_APPEND);
+		(void)fcntl(fd, F_SETFL, O_APPEND | O_NONBLOCK);
 	error = write_present(fd, num(argv[0]), num(argv[1]), num(argv[2]),
 	    (flags & WRITE_APPEND) != 0, num(argv[4]), a);
 	if (t->fd != -1) {
-		(void)fcntl(fd, F_SETFL, 0);
+		(void)fcntl(fd, F_SETFL, O_NONBLOCK);
 		if (error == 0 && (flags & (WRITE_DSYNC | WRITE_SYNC)) != 0)
 			error = result(fsync(fd));
 	}
@@ -634,7 +638,7 @@ do_hold(struct worker *w, char **argv, struct answer *a)
 	error = find(w, argv[2], &t);
 	if (error != 0)
 		return error;
-	error = open_target(&t, O_RDWR | O_NONBLOCK, &fd);
+	error = open_target(&t, O_RDWR, &fd);
 	if (error == EISDIR)
 		error = open_target(&t, O_RDONLY, &fd);
 	if (error != 0)
