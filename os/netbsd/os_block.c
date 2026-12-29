@@ -58,6 +58,20 @@ struct nb_worker {
 	os_thread_t	  thread;
 };
 
+/*
+ * Bufs for when there is no memory for one.  Memory gets free by writing, and
+ * the page daemon itself comes here, so nobody may wait for memory.  These
+ * come back when what they are used for is written.
+ */
+#define NB_RESERVE	16
+
+struct nb_reserve {
+	kmutex_t	  lock;
+	kcondvar_t	  back;
+	unsigned int	  count;
+	struct buf	 *bufs[NB_RESERVE];
+};
+
 struct os_bdev {
 	struct vnode	 *vp;
 	uint64_t	  size;
@@ -69,6 +83,7 @@ struct os_bdev {
 	bool		  candiscard;
 	struct nb_worker  flusher;
 	struct nb_worker  discarder;
+	struct nb_reserve reserve;
 	char		  name[sizeof(((struct dkwedge_info *)0)->dkw_devname)];
 };
 
@@ -157,6 +172,99 @@ nb_worker_stop(struct nb_worker *w)
 }
 
 /*
+ * The reserve of bufs.
+ */
+
+static void
+nb_reserve_init(struct nb_reserve *r)
+{
+
+	mutex_init(&r->lock, MUTEX_DEFAULT, IPL_VM);
+	cv_init(&r->back, "xfsbuf");
+	for (r->count = 0; r->count < NB_RESERVE; r->count++)
+		r->bufs[r->count] = getiobuf(NULL, true);
+}
+
+static void
+nb_reserve_destroy(struct nb_reserve *r)
+{
+
+	KASSERT(r->count == NB_RESERVE);
+	while (r->count != 0)
+		putiobuf(r->bufs[--r->count]);
+	cv_destroy(&r->back);
+	mutex_destroy(&r->lock);
+}
+
+static struct buf *
+nb_reserve_take(struct nb_reserve *r)
+{
+	struct buf *bp;
+
+	mutex_spin_enter(&r->lock);
+	while (r->count == 0)
+		cv_wait(&r->back, &r->lock);
+	bp = r->bufs[--r->count];
+	mutex_spin_exit(&r->lock);
+	return bp;
+}
+
+/* False if it is full. */
+static bool
+nb_reserve_put(struct nb_reserve *r, struct buf *bp)
+{
+	bool room;
+
+	mutex_spin_enter(&r->lock);
+	room = r->count < NB_RESERVE;
+	if (room) {
+		r->bufs[r->count++] = bp;
+		cv_signal(&r->back);
+	}
+	mutex_spin_exit(&r->lock);
+	return room;
+}
+
+/* So that the reserve is used in tests without a shortage, too. */
+static bool
+nb_buf_pretend(void)
+{
+#ifdef XPORT_DEBUG
+	static volatile unsigned int n;
+
+	return atomic_inc_uint_nv(&n) % 16 == 0;
+#else
+	return false;
+#endif
+}
+
+static struct buf *
+nb_buf_get(struct os_bdev *b)
+{
+	struct buf *bp;
+
+	bp = nb_buf_pretend() ? NULL : getiobuf(b->vp, false);
+	if (bp == NULL) {
+		bp = nb_reserve_take(&b->reserve);
+		bp->b_vp = b->vp;
+		bp->b_objlock = b->vp->v_interlock;
+	}
+	return bp;
+}
+
+/* It does not matter where it is from, but it has to be like a new one. */
+static void
+nb_buf_put(struct os_bdev *b, struct buf *bp)
+{
+
+	buf_destroy(bp);
+	buf_init(bp);
+	bp->b_vp = NULL;
+	if (!nb_reserve_put(&b->reserve, bp))
+		putiobuf(bp);
+}
+
+/*
  * Reads and writes.
  */
 
@@ -210,7 +318,7 @@ nb_buf_done(struct buf *bp)
 
 	if (error == 0 && bp->b_resid != 0)
 		error = EIO;
-	putiobuf(bp);
+	nb_buf_put(io->bdev, bp);
 	if (error != 0)
 		(void)atomic_cas_uint(&nb_state(io)->error, 0,
 		    (unsigned int)error);
@@ -236,7 +344,7 @@ nb_buf_start(struct os_io *io, uint64_t skip, unsigned int len)
 	struct vnode *vp = io->bdev->vp;
 	struct buf *bp;
 
-	bp = getiobuf(vp, true);
+	bp = nb_buf_get(io->bdev);
 	bp->b_flags = nb_buf_flags(io);
 	bp->b_cflags = BC_BUSY | BC_NOCACHE;
 	bp->b_data = (char *)io->data + skip;
@@ -556,6 +664,7 @@ nb_bdev_attach(struct vnode *vp, bool readonly, struct os_bdev **bp)
 	b = kmem_zalloc(sizeof(*b), KM_SLEEP);
 	b->vp = vp;
 	b->readonly = readonly;
+	nb_reserve_init(&b->reserve);
 	error = nb_bdev_probe(b);
 	if (error)
 		goto fail;
@@ -571,6 +680,7 @@ nb_bdev_attach(struct vnode *vp, bool readonly, struct os_bdev **bp)
 	return 0;
 
 fail:
+	nb_reserve_destroy(&b->reserve);
 	kmem_free(b, sizeof(*b));
 	return error;
 }
@@ -581,6 +691,7 @@ nb_bdev_detach(struct os_bdev *b)
 
 	nb_worker_stop(&b->discarder);
 	nb_worker_stop(&b->flusher);
+	nb_reserve_destroy(&b->reserve);
 	kmem_free(b, sizeof(*b));
 }
 
