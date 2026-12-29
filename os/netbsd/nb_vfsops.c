@@ -15,6 +15,7 @@
 #include <sys/bitops.h>
 #include <sys/conf.h>
 #include <sys/fcntl.h>
+#include <sys/fstrans.h>
 #include <sys/fstypes.h>
 #include <sys/kauth.h>
 #include <sys/kmem.h>
@@ -112,7 +113,7 @@ nb_mount_setup(struct mount *mp, struct os_mount *m)
 	st->f_fsid = st->f_fsidx.__fsid_val[0];
 	st->f_namemax = NB_NAME_MAX;
 	mp->mnt_flag |= MNT_LOCAL;
-	mp->mnt_iflag |= IMNT_MPSAFE | IMNT_SHRLOOKUP;
+	mp->mnt_iflag |= IMNT_MPSAFE | IMNT_SHRLOOKUP | IMNT_CAN_RWTORO;
 	mp->mnt_dev_bshift = DEV_BSHIFT;
 	mp->mnt_data = m;
 }
@@ -222,22 +223,6 @@ out:
 	return error;
 }
 
-/*
- * Files that are open for writing, or mapped so, keep the file system from
- * becoming read-only unless that is forced.
- */
-static int
-nb_flush_files(struct mount *mp, int flags)
-{
-	struct os_mount *m = VFSTONB(mp);
-	int error;
-
-	nb_writer_pause(m, true);
-	error = vflush(mp, NULLVP, flags);
-	nb_writer_pause(m, false);
-	return error;
-}
-
 static int
 nb_remount(struct mount *mp, const char *options)
 {
@@ -257,7 +242,8 @@ nb_remount(struct mount *mp, const char *options)
 			error = nb_mount_check(m, false);
 	} else if (toread) {
 		readonly = true;
-		error = nb_flush_files(mp, WRITECLOSE |
+		/* Files that are open for writing, or mapped so, are busy. */
+		error = vflush(mp, NULLVP, WRITECLOSE |
 		    ((mp->mnt_flag & MNT_FORCE) != 0 ? FORCECLOSE : 0));
 	}
 	if (error)
@@ -303,16 +289,30 @@ nb_vfs_start(struct mount *mp, int flags)
 	return 0;
 }
 
+/* Afterwards the file system may be gone. */
+static int
+nb_vfs_suspendctl(struct mount *mp, int cmd)
+{
+	struct os_mount *m = VFSTONB(mp);
+	int error;
+
+	if (cmd == SUSPEND_SUSPEND)
+		nb_writer_pause(m, true);
+	error = genfs_suspendctl(mp, cmd);
+	if (m != NULL && (cmd == SUSPEND_RESUME || error != 0))
+		nb_writer_pause(m, false);
+	return error;
+}
+
 static int
 nb_vfs_unmount(struct mount *mp, int mntflags)
 {
 	struct os_mount *m = VFSTONB(mp);
 	int error;
 
-	error = nb_flush_files(mp, (mntflags & MNT_FORCE) ? FORCECLOSE : 0);
+	error = vflush(mp, NULLVP, (mntflags & MNT_FORCE) ? FORCECLOSE : 0);
 	if (error)
 		return error;
-	nb_faults_wait(m);
 	xport_unmount(m->sb);
 	nb_writer_stop(m);
 	spec_node_setmountedfs(nb_bdev_vnode(m->bdev), NULL);
@@ -556,7 +556,7 @@ struct vfsops nb_vfsops = {
 	.vfs_done		= nb_vfs_done,
 	.vfs_snapshot		= (void *)eopnotsupp,
 	.vfs_extattrctl		= vfs_stdextattrctl,
-	.vfs_suspendctl		= genfs_suspendctl,
+	.vfs_suspendctl		= nb_vfs_suspendctl,
 	.vfs_renamelock_enter	= genfs_renamelock_enter,
 	.vfs_renamelock_exit	= genfs_renamelock_exit,
 	.vfs_fsync		= (void *)eopnotsupp,
