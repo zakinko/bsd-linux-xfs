@@ -30,6 +30,10 @@ static void
 nb_error_set(struct vnode *vp, int error)
 {
 
+#ifdef DEBUG
+	printf("xfs: inode %ju: cannot write: %d\n",
+	    (uintmax_t)VTONB(vp)->ino, error);
+#endif
 	mutex_enter(vp->v_interlock);
 	if (VTONB(vp)->error == 0)
 		VTONB(vp)->error = error;
@@ -162,7 +166,8 @@ nb_writable_page(struct vnode *vp, off_t off)
 /*
  * XFS must not wait for a busy page, so it is let go of once there is space
  * and got again here.  In between it can be written back, which takes the
- * space with it.
+ * space with it.  Past the end of the file XFS says EFAULT; EINVAL is what
+ * makes a SIGBUS of it.
  */
 static int
 nb_write_fault(struct vop_getpages_args *ap, struct inode *ip)
@@ -178,7 +183,7 @@ nb_write_fault(struct vop_getpages_args *ap, struct inode *ip)
 		error = xport_write_fault(ip, f.off, PAGE_SIZE,
 		    nb_write_fault_ready, &f);
 		if (error)
-			return error;
+			return error == EFAULT ? EINVAL : error;
 	}
 	ap->a_m[0] = pg;
 	return 0;
