@@ -8,8 +8,8 @@
  * usage: fsyncskip [-c] file raw-device rounds
  *
  * The file is made on a file system whose blocks are larger than a page.  In
- * each round its first page is written, the others are thrown out of memory,
- * and while a thread has one of these read in, by a page fault, the file is
+ * each round its first page is written, the later ones are thrown out of
+ * memory, and while a thread has one of these read in, by a page fault, the file is
  * synced.  Then the first page is read from the raw device.  With -c nobody
  * reads, for comparison.
  */
@@ -27,6 +27,11 @@
 #include <unistd.h>
 
 #define PAGES	8
+/*
+ * The one to read.  Those next to the first one get dirty with it, since
+ * write(2) maps more than a page at a time.
+ */
+#define OTHER	4
 #define SCAN	(1 << 20)
 
 struct stamp {
@@ -59,7 +64,7 @@ reader(void *arg)
 	for (i = 0; i < rounds; i++) {
 		(void)pthread_barrier_wait(&begin);
 		fault_from = now();
-		(void)*(volatile unsigned char *)(map + pgsz);
+		(void)*(volatile unsigned char *)(map + OTHER * pgsz);
 		fault_to = now();
 		(void)pthread_barrier_wait(&end);
 	}
@@ -168,9 +173,11 @@ main(int argc, char **argv)
 		errx(1, "pthread_create");
 	for (i = 1; i <= rounds; i++) {
 		put(fd, st, 0, i);
-		if (msync(map + pgsz, (PAGES - 1) * pgsz, MS_INVALIDATE) == -1)
+		if (msync(map + OTHER * pgsz, (PAGES - OTHER) * pgsz,
+		    MS_INVALIDATE) == -1)
 			err(1, "msync");
-		if (mincore(map + pgsz, pgsz, &core) == 0 && (core & 1) != 0)
+		if (mincore(map + OTHER * pgsz, pgsz, &core) == 0 &&
+		    (core & 1) != 0)
 			resident++;
 		if (on_disk(raw, where, buf) == i)
 			early++;
