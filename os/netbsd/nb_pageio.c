@@ -559,11 +559,27 @@ nb_putpages_sync(struct vnode *vp, off_t start, off_t end, int flags)
 	return error;
 }
 
+/*
+ * What is to be written has to be whole blocks: of a part of one, nothing
+ * would go out, however often it is tried.  An end of 0 stays that.
+ */
+static void
+nb_putpages_range(struct vnode *vp, int flags, off_t *start, off_t *end)
+{
+	const off_t unit = nb_unit(vp);
+
+	if ((flags & PGO_CLEANIT) == 0)
+		return;
+	*start = rounddown2(*start, unit);
+	*end = roundup2(*end, unit);
+}
+
 /* As VOP_PUTPAGES(), without vmobjlock, and leaves errors of writes alone. */
 int
 nb_putpages(struct vnode *vp, off_t start, off_t end, int flags)
 {
 
+	nb_putpages_range(vp, flags, &start, &end);
 	rw_enter(vp->v_uobj.vmobjlock, RW_WRITER);
 	if ((flags & PGO_SYNCIO) != 0)
 		return nb_putpages_sync(vp, start, end, flags);
@@ -575,7 +591,6 @@ nb_vop_putpages(void *v)
 {
 	struct vop_putpages_args *ap = v;
 	struct vnode *vp = ap->a_vp;
-	const off_t unit = nb_unit(vp);
 	off_t start = ap->a_offlo, end = ap->a_offhi;
 	int error, werror;
 
@@ -584,10 +599,7 @@ nb_vop_putpages(void *v)
 		return genfs_putpages(v);
 	if ((ap->a_flags & PGO_ALLPAGES) != 0)
 		start = end = 0;
-	if ((ap->a_flags & PGO_CLEANIT) != 0) {
-		start = rounddown2(start, unit);
-		end = roundup2(end, unit);
-	}
+	nb_putpages_range(vp, ap->a_flags, &start, &end);
 	if ((ap->a_flags & PGO_SYNCIO) == 0)
 		return genfs_do_putpages(vp, start, end, ap->a_flags, NULL);
 	error = nb_putpages_sync(vp, start, end, ap->a_flags);
