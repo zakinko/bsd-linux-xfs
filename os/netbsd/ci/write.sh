@@ -6,7 +6,7 @@
 # Have KERNEL change XFS file systems, and see what Linux and xfs_repair make
 # of them.  For root on Linux.
 #
-# WHAT is	rules	what guest-rules and guest-errors do
+# WHAT is	rules	what guest-rules, -flags, -snapshot and -errors do
 #		short	have it write more than there is memory for
 #		or else as for os/user/tests/rw.sh, which has guest.py in place
 #			of xfsrw and xfsread
@@ -21,7 +21,9 @@ tests=$here/../../user/tests
 # The root is written to by nobody, so one does for all.
 if [ ! -f root.img ]; then
 	mkdir -p extra
-	cp "$here/guest-rules" "$here/guest-errors" "$here/guest-short" extra/
+	for f in rules errors short flags snapshot; do
+		cp "$here/guest-$f" extra/
+	done
 	make_root "$module" "$sets" "$here/guest-write-rc"
 	mkdir -p obj
 	for p in xfsrw xfsread; do
@@ -59,7 +61,10 @@ make_image() {
 
 rules() {
 	mkdir -p mnt
+	flags "$@"
 	make_image "$@"
+	obj/xfsrw rules.img guest-snapshot || fail "guest-snapshot"
+	repair rules.img
 	obj/xfsrw rules.img guest-rules || fail "guest-rules"
 	repair rules.img
 	mount -o loop,ro,nouuid rules.img mnt || { fail mount; return; }
@@ -85,6 +90,39 @@ daemon() {
 	awk '{ n[$4] += $5 }
 	    END { print "page daemon: wrote", n["wrote"] + 0, "left", \
 		n["left"] + 0; exit n["wrote"] < 48 || !n["left"] }' daemon.log
+}
+
+# as Linux sees it: ATTRIBUTES FILE, of those that lsattr shows
+attributes() {
+	[ "$(lsattr -d "$2" | cut -d' ' -f1 | tr -cd iad)" = "$1" ] ||
+	    fail "lsattr: $(lsattr -d "$2")"
+}
+
+flags() {
+	make_image "$@"
+	mount -o loop rules.img mnt
+	for f in immutable append nodump; do
+		echo $f > mnt/l.$f
+	done
+	chattr +i mnt/l.immutable
+	chattr +a mnt/l.append
+	chattr +d mnt/l.nodump
+	umount mnt
+	obj/xfsrw rules.img guest-flags || fail "guest-flags"
+	repair rules.img
+	mount -o loop,ro,nouuid rules.img mnt || { fail mount; return; }
+	attributes i mnt/l.immutable
+	attributes a mnt/own
+	attributes i mnt/dir
+	attributes "" mnt/f
+	getfacl -cnE mnt/f mnt/def mnt/def/new mnt/def/sub mnt/fifo
+	[ "$(getfacl -cnE mnt/f | tr '\n' ' ')" = \
+	    "user::rw- user:1002:r-- group::--- mask::r-- other::---  " ] ||
+	    fail "the list of f"
+	[ "$(getfacl -cnE mnt/def/new | tr '\n' ' ')" = \
+	    "user::rw- user:1002:rwx group::r-x mask::rw- other::---  " ] ||
+	    fail "the list of def/new"
+	umount mnt
 }
 
 # Far more data than memory, by write(2) and by mmap(2).

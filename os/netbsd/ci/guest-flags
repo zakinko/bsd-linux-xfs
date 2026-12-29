@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Part of guest-write-rc: file flags and access control lists by way of the
+# system's own programs.  write.sh has made l.immutable, l.append, l.nodump and
+# acl/old on Linux, and looks at what is left here.
+
+m=/mnt
+for u in 1001 1002; do
+	echo "u$u::$u:100::0:0::/:/bin/sh" >> /etc/master.passwd
+done
+pwd_mkdb -p /etc/master.passwd
+as() {
+	su -m "u$1" -c "$2" > /dev/null 2>&1
+}
+is() {
+	[ "$1" = "$2" ] || fail "$3: '$1' and not '$2'"
+}
+flags() {
+	stat -f %Sf "$1"
+}
+# refused WHY COMMAND...
+refused() {
+	why=$1
+	shift
+	"$@" > /var/shm/err 2>&1 && { fail "$* worked"; return; }
+	grep -q "$why" /var/shm/err || fail "$*: $(cat /var/shm/err)"
+}
+denied='not permitted'
+
+mount_xfs $disk $m || fail mount
+chmod 1777 $m
+
+echo "T flags"
+is "$(flags $m/l.immutable)" schg "flag of Linux"
+is "$(flags $m/l.append)" sappnd "flag of Linux"
+is "$(flags $m/l.nodump)" nodump "flag of Linux"
+is "$(flags $m/acl)" - "no flag"
+as 1001 "echo a > $m/own"
+as 1001 "chflags nodump $m/own" || fail "nodump by the owner"
+is "$(flags $m/own)" nodump "nodump"
+as 1002 "chflags 0 $m/own" && fail "chflags by another"
+as 1001 "chflags schg $m/own" && fail "schg by the owner"
+chflags schg,nodump $m/own || fail "schg by root"
+is "$(flags $m/own)" nodump,schg "two flags"
+as 1001 "chflags 0 $m/own" && fail "schg cleared by the owner"
+as 1001 "chflags dump $m/own" || fail "dump by the owner"
+is "$(flags $m/own)" schg "nodump cleared by the owner"
+refused "$denied" sh -c "echo b >> $m/own"
+refused "$denied" rm -f $m/own
+refused "$denied" mv $m/own $m/other
+refused "$denied" ln $m/own $m/other
+refused "$denied" chmod 666 $m/own
+refused "$denied" chown 1002 $m/own
+refused "$denied" touch $m/own
+refused "$denied" sh -c ": > $m/own"
+refused "$denied" setfacl -m u:1002:rw $m/own
+refused "$denied" setextattr user name value $m/own
+is "$(cat $m/own)" a "unchanged"
+chflags noschg $m/own || fail noschg
+echo b >> $m/own || fail "write after noschg"
+
+chflags sappnd $m/own || fail sappnd
+echo c >> $m/own || fail "append"
+refused "$denied" sh -c "echo d > $m/own"
+refused "$denied" sh -c ": > $m/own"
+refused "$denied" rm -f $m/own
+echo "0 store /own 0 1 1" | xfssh $m | grep -q '^0 1 ' || fail "store: sappnd"
+is "$(cat $m/own | tr '\n' ' ')" "a b c " "append only"
+# What was opened before the flag, too, may only append.
+chflags 0 $m/own
+exec 5<> $m/own 6>> $m/own
+chflags sappnd $m/own
+(echo X >&5) 2> /dev/null && fail "written over an append only file"
+echo d >&6 || fail "append to an open file"
+exec 5>&- 6>&-
+is "$(cat $m/own | tr '\n' ' ')" "a b c d " "append only from now on"
+
+mkdir $m/dir; echo x > $m/dir/x; chflags schg $m/dir || fail "directory"
+refused "$denied" sh -c "echo y > $m/dir/y"
+refused "$denied" rm -f $m/dir/x
+echo x2 > $m/dir/x || fail "a file in it"
+ln -s x $m/link; chflags -h nodump $m/link || fail "symbolic link"
+is "$(flags $m/link)" nodump "symbolic link"
+
+for f in uchg uappnd opaque arch; do
+	refused 'not supported' chflags $f $m/own
+done
+is "$(flags $m/own)" sappnd "flags that are refused"
+
+echo "T lists"
+acl() {
+	getfacl -q "$@" | tr -s ' \n\t' ',' | sed 's/,$//'
+}
+echo 1 > $m/f; chmod 4640 $m/f; chown 1001 $m/f; chmod 4640 $m/f
+is "$(acl $m/f)" "user::rw-,group::r--,other::---" "the mode as a list"
+as 1002 "setfacl -m u:1002:rw $m/f" && fail "a list by another"
+as 1001 "setfacl -m u:1002:rw $m/f" || fail "a list by the owner"
+is "$(acl $m/f)" \
+    "user::rw-,user:u1002:rw-,group::r--,mask::rw-,other::---" "one more"
+is "$(stat -f %p $m/f)" 104660 "the mask is in the mode"
+as 1002 "echo 2 >> $m/f" || fail "the list lets 1002 write"
+chmod 600 $m/f
+is "$(acl $m/f | sed 's/#effective:...,//g')" \
+    "user::rw-,user:u1002:rw-,group::r--,mask::---,other::---" "chmod"
+as 1002 "cat $m/f" && fail "chmod 600: 1002"
+setfacl -b $m/f || fail "setfacl -b"
+getextattr -q system trusted.SGI_ACL_FILE $m/f > /dev/null 2>&1 &&
+    fail "a list that says no more than the mode is on the disk"
+chmod 600 $m/f
+setfacl -m u:1002:r-- $m/f || fail "setfacl"
+ls -ln $m/f | grep -q '^-rw-r-----+' || fail "ls: $(ls -ln $m/f)"
+
+mkdir $m/def; chmod 755 $m/def
+is "$(acl -d $m/def)" "" "no default list"
+setfacl -d -m u::rwx,g::r-x,o::---,u:1002:rwx,m::rwx $m/def ||
+    fail "a default list"
+(umask 007; echo 3 > $m/def/new)
+as 1002 "echo 4 >> $m/def/new" || fail "the default list lets 1002 write"
+setfacl -d -m u::rwx,g::r-x,o::--- $m/f 2> /dev/null &&
+    fail "a default list for a file"
+mkdir $m/def/sub
+setfacl -k $m/def/sub || fail "setfacl -k"
+setfacl -k $m/def/sub || fail "setfacl -k of nothing"
+is "$(acl -d $m/def/sub)" "" "after setfacl -k"
+acl $m/acl/old | grep -q 'user:u1001:rw-' || fail "a list of Linux"
+mkfifo $m/fifo && setfacl -m u:1002:rw $m/fifo || fail "a list for a FIFO"
+
+mount_xfs -o update,ro $disk $m || fail "update,ro"
+refused 'Read-only' setfacl -m u:1002:rw $m/f
+refused 'Read-only' chflags nodump $m/f
+umount $m || fail umount
+mount_xfs $disk $m || fail "mount again"
+is "$(flags $m/own)" sappnd "flags after a mount"
+is "$(flags $m/dir)" schg "flags after a mount"
+is "$(acl $m/f)" \
+    "user::rw-,user:u1002:r--,group::---,mask::r--,other::---" \
+    "a list after a mount"
+umount $m || fail "last umount"

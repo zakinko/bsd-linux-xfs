@@ -2,7 +2,7 @@ name: netbsd
 
 on:
   push:
-    branches: [main, netbsd, netbsd-write]
+    branches: [main, netbsd, netbsd-finish]
     paths:
       - 'os/netbsd/**'
       - 'port/**'
