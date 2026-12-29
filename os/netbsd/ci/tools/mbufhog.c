@@ -2,7 +2,10 @@
 /*
  * Copyright (c) 2026 Showta Ishizaki <zakinko@snowrabbit.org>
  *
- * Hold all mbuf clusters for some seconds, in sockets that nobody reads.
+ * Hold all mbuf clusters for some seconds, in sockets that nobody reads.  One
+ * of them gets whatever comes in by ICMP, so that a network driver does not see
+ * the clusters again that it passes on.  For root, and kern.sbmax has to be
+ * large.
  *
  * usage: mbufhog seconds
  */
@@ -10,6 +13,8 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+
+#include <netinet/in.h>
 
 #include <err.h>
 #include <fcntl.h>
@@ -45,6 +50,17 @@ hold(void)
 		(void)pause();
 }
 
+static void
+listen_all(void)
+{
+	const int space = 16 * 1024 * 1024;
+	int s;
+
+	if ((s = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP)) == -1 ||
+	    setsockopt(s, SOL_SOCKET, SO_RCVBUF, &space, sizeof(space)) == -1)
+		err(1, "raw socket");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -58,6 +74,7 @@ main(int argc, char **argv)
 		rl.rlim_cur = rl.rlim_max;
 		(void)setrlimit(RLIMIT_NOFILE, &rl);
 	}
+	listen_all();
 	for (i = 0; i < CHILDREN; i++) {
 		if ((pid[i] = fork()) == -1)
 			err(1, "fork");

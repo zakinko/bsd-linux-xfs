@@ -38,7 +38,7 @@ starve() {
 answers() {
 	ping -n -q -c 5 -w 10 $peer 2>&1 | sed -n "s/^.*packets/T $1: &/p"
 }
-sysctl -w net.inet.ip.dad_count=0 > /dev/null
+sysctl -w net.inet.ip.dad_count=0 kern.sbmax=67108864 > /dev/null
 sysctl kern.mbuf.nmbclusters | sed 's/^/T /'
 starve wm0 10.0.2.15 10.0.2.2
 starve vioif0 10.0.3.15 10.0.3.2

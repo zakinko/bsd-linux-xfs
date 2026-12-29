@@ -40,6 +40,17 @@ static size_t pgsz;
 static unsigned char *map;
 static pthread_barrier_t begin, end;
 
+static long long fault_from, fault_to;	/* in the round */
+
+static long long
+now(void)
+{
+	struct timespec ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
 static void *
 reader(void *arg)
 {
@@ -47,7 +58,9 @@ reader(void *arg)
 
 	for (i = 0; i < rounds; i++) {
 		(void)pthread_barrier_wait(&begin);
+		fault_from = now();
 		(void)*(volatile unsigned char *)(map + pgsz);
+		fault_to = now();
 		(void)pthread_barrier_wait(&end);
 	}
 	return NULL;
@@ -98,21 +111,21 @@ on_disk(int raw, off_t where, char *buf)
 }
 
 static void
-spin(long ns)
+spin(long long ns)
 {
-	struct timespec a, b;
+	const long long until = now() + ns;
 
-	(void)clock_gettime(CLOCK_MONOTONIC, &a);
-	do {
-		(void)clock_gettime(CLOCK_MONOTONIC, &b);
-	} while ((b.tv_sec - a.tv_sec) * 1000000000L + b.tv_nsec - a.tv_nsec <
-	    ns);
+	while (now() < until)
+		continue;
 }
 
 int
 main(int argc, char **argv)
 {
 	unsigned int i, rounds, left_out = 0, still = 0;
+	unsigned int resident = 0, during = 0;
+	long long sync_from, faults = 0;
+	char core;
 	int fd, raw, alone = 0;
 	pthread_t t;
 	struct stamp *st;
@@ -157,20 +170,31 @@ main(int argc, char **argv)
 		put(fd, st, 0, i);
 		if (msync(map + pgsz, (PAGES - 1) * pgsz, MS_INVALIDATE) == -1)
 			err(1, "msync");
+		if (mincore(map + pgsz, pgsz, &core) == 0 && (core & 1) != 0)
+			resident++;
 		if (!alone)
 			(void)pthread_barrier_wait(&begin);
-		spin(i % 100 * 2000L);
+		spin(i % 200 * 2000LL);
+		sync_from = now();
 		if (fsync(fd) == -1)
 			err(1, "fsync");
 		if (on_disk(raw, where, buf) != i)
 			left_out++;
-		if (!alone)
+		if (!alone) {
 			(void)pthread_barrier_wait(&end);
+			faults += fault_to - fault_from;
+			during += fault_from < sync_from &&
+			    sync_from < fault_to;
+		}
 		if (fsync(fd) == -1)
 			err(1, "fsync");
 		if (on_disk(raw, where, buf) != i)
 			still++;
 	}
+	if (!alone)
+		printf("the page to read was in memory in %u, was read in "
+		    "%lld us, fsync began meanwhile in %u\n", resident,
+		    faults / rounds / 1000, during);
 	printf("%s: %u rounds, fsync left out the page in %u, "
 	    "one more fsync in %u\n", alone ? "alone" : "with a reader",
 	    rounds, left_out, still);
