@@ -106,7 +106,17 @@ class Guest:
         def talk(name):
             s = socket.socket(socket.AF_UNIX)
             s.connect(self.dir + "/" + name)
+            threading.Thread(target=drain, args=(s,), daemon=True).start()
             return s
+
+        def drain(s):
+            """QEMU would wait for somebody to read it."""
+            try:
+                while s.recv(1 << 16):
+                    pass
+            except OSError:
+                pass
+
         with talk("con") as con, talk("mon") as mon:
             mon.sendall(b"chardev-send-break con\n")
             time.sleep(2)
