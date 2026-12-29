@@ -260,7 +260,10 @@ nb_inode_acl(struct inode *ip, bool dflt, struct nb_ace *a, unsigned int max,
 	return error;
 }
 
-/* XFS leaves the list alone when the mode changes; the caller sees to both. */
+/*
+ * XFS leaves the list alone when the mode changes; the caller sees to both.
+ * With no entries the list goes, if there is one.
+ */
 int
 nb_inode_set_acl(struct inode *ip, bool dflt, const struct nb_ace *a,
     unsigned int count)
@@ -271,6 +274,10 @@ nb_inode_set_acl(struct inode *ip, bool dflt, const struct nb_ace *a,
 	unsigned int i;
 	int error;
 
+	if (count == 0) {
+		error = xport_setxattr(ip, acl_name(dflt), NULL, 0, 0);
+		return error == XPORT_OS_ENOATTR ? 0 : error;
+	}
 	d = kzalloc(len, GFP_KERNEL);
 	if (d == NULL)
 		return ENOMEM;
