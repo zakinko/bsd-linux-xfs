@@ -80,7 +80,8 @@ For a disk, leave out vndconfig and name its partition, such as /dev/sd0e.
 ### What it cannot do
 
 * Quotas.
-* Snapshots with fss(4). They are refused.
+* Mount a snapshot made by fssconfig(8). Copy /dev/rfss0 to a file and mount
+  that, with `-o nouuid` if the original is mounted.
 * The flags uchg, uappnd, opaque and arch of chflags(1), for which XFS has no
   place. nodump, schg and sappnd work.
 * Write to a file system with blocks of more than 64 KB.
