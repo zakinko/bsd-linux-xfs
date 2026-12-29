@@ -263,6 +263,18 @@ def place(stderr):
     return re.sub(r"^.*/(?=(?:xfs|port|os)/)", "", m.group(1))
 
 
+def fewer_groups(stderr):
+    """XFS takes over the super block from the log before it refuses one with
+    fewer groups, and then frees no more groups than that one has.  Nothing
+    but that may be wrong."""
+    return b"Shrinking AG count in log recovery" in stderr and \
+        b"runtime error:" not in stderr and \
+        b"AddressSanitizer:DEADLYSIGNAL" not in stderr and \
+        re.findall(rb"ERROR: (\w+):", stderr) == [b"LeakSanitizer"] and \
+        all(b" in xfs_initialize_perag " in leak for leak in
+            re.split(rb"\n(?=(?:Direct|Indirect) leak )", stderr)[1:])
+
+
 def ends(what, argv):
     """Does this command of the kernel's come to an end?"""
     p = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
@@ -378,6 +390,8 @@ def main():
             tally[key] = tally.get(key, 0) + 1
             continue
         where = place(r.stderr)
+        if fewer_groups(r.stderr):
+            where = "xfs/xfs_buf_item_recover.c:758"
         if what != "bytes" and where.startswith("xfs/"):
             key = what, "believed by " + where
             tally[key] = tally.get(key, 0) + 1
