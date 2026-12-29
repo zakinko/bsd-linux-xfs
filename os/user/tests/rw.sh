@@ -12,6 +12,9 @@
 #		full	the same without much space left
 #		chaos	threads get in each other's way, see that all agree
 #		crash	have the power fail, again and again
+#
+# MODEL has more options for model.py, and CRASH how many writes there are at
+# most before the power fails.
 
 set -u
 
@@ -44,7 +47,7 @@ make_image() {
 
 model() {
 	python3 "$here/model.py" --seed "$seed" --save "$dir/model" "$@" \
-	    "$obj/xfsrw" "$img" 2> "$dir/err" > "$dir/out"
+	    ${MODEL:-} "$obj/xfsrw" "$img" 2> "$dir/err" > "$dir/out"
 	status=$?
 	cut -c1-3000 "$dir/out" | head -100
 	[ $status -eq 0 ] || { tail -60 "$dir/err"; fail "model.py $*"; }
@@ -106,7 +109,7 @@ while [ $n -lt "$rounds" ] && [ $bad -eq 0 ]; do
 		;;
 	crash)
 		model --ops 100000 --threads 4 --dir "r${n}_" \
-		    --crash $((seed * 7919 % 6000 + 20))
+		    --crash $((seed * 7919 % ${CRASH:-6000} + 20))
 		sh "$here/recover.sh" "$obj/xfsrw" "$img" || fail "recover.sh"
 		"$obj/xfsrw" "$img" recover 2> "$dir/err" ||
 		    { tail -40 "$dir/err"; fail "recovery"; }

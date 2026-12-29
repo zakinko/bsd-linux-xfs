@@ -18,6 +18,8 @@
 #	--chaos		all threads in one directory, and no model
 #	--save file	where to write the model, for --check
 #	--arg x		one more argument for xfsrw
+#	--bsd		there is a BSD kernel behind it, which has not all of the
+#			calls, and other rules for some
 #
 # usage: model.py --check file < manifest
 #
@@ -37,6 +39,7 @@ import zlib
 KEEP, PUNCH, COLLAPSE, ZERO, INSERT, UNSHARE = 1, 2, 8, 16, 32, 64
 NOREPLACE, EXCHANGE, WHITEOUT = 1, 2, 4
 APPEND, DSYNC, SYNC = 1, 2, 4
+BSD_MAXPATH = 900       # of 1024, the rest is for the mount point
 MAXSIZE = 4 << 20
 NPATTERN = 65536
 
@@ -178,7 +181,8 @@ class Thread:
         self.features = args.features
         self.ops = []
         for n in dir(self):
-            if n[:3] == "op_":
+            if n[:3] == "op_" and not (args.bsd and
+                                       n in ("op_clone", "op_seek")):
                 weight = getattr(self, n).__defaults__
                 self.ops += [getattr(self, n)] * (weight or (4,))[0]
 
@@ -215,6 +219,8 @@ class Thread:
         path = self.pick_dir()
         n = self.rnd.randrange(24)
         name = "%d" % n + ("é \\%" if n % 7 == 0 else "") + "x" * (n * 11 % 230)
+        if self.args.bsd and len(path) + len(name) * 2 > BSD_MAXPATH:
+            name = "%d" % n
         d = self.dirs[path]
         if d.names and self.rnd.random() < 0.5:
             name = self.rnd.choice(list(d.names))
@@ -271,6 +277,8 @@ class Thread:
         node.nlink -= 2 if node.kind == "d" else 1
 
     def make(self, node, path, d, name, exists, *args):
+        if self.args.bsd:
+            node.gid = d.gid
         if exists is None:
             self.forget(path)
         r = self.expect(exists is None, *args)
@@ -293,9 +301,9 @@ class Thread:
 
     def op_mknod(self, weight=1):
         path, d, name, node = self.pick_name()
-        kind, fmt = self.rnd.choice((("c", stat.S_IFCHR), ("b", stat.S_IFBLK),
-                                     ("p", stat.S_IFIFO),
-                                     ("s", stat.S_IFSOCK)))
+        kinds = (("c", stat.S_IFCHR), ("b", stat.S_IFBLK),
+                 ("p", stat.S_IFIFO), ("s", stat.S_IFSOCK))
+        kind, fmt = self.rnd.choice(kinds[:3] if self.args.bsd else kinds)
         major, minor = self.rnd.randrange(200), self.rnd.randrange(70000)
         if kind in "ps":
             major = minor = 0
@@ -311,7 +319,7 @@ class Thread:
     def op_link(self):
         src, node = self.pick_file("flcbps")
         path, d, name, exists = self.pick_name()
-        if node is None:
+        if node is None or self.args.bsd and src[0] == "@":
             return
         self.touch(node)
         if exists is None:
@@ -356,10 +364,19 @@ class Thread:
             return False
         return dst.kind != "d" or not dst.names
 
+    def too_long(self, a, b):
+        longest = max(len(p) for p in self.dirs
+                      if p == a or p.startswith(a + "/"))
+        return longest + len(b) - len(a) > BSD_MAXPATH - 250
+
     def op_rename(self, weight=6):
         a, ad, aname, src = self.pick_name()
         b, bd, bname, dst = self.pick_name()
         flags = self.rnd.choice((0, 0, 0, NOREPLACE, EXCHANGE, WHITEOUT))
+        if self.args.bsd:
+            flags = 0
+            if a in self.dirs and self.too_long(a, b):
+                return
         self.forget(a)
         self.forget(b)
         for n in (src, dst):
@@ -370,6 +387,9 @@ class Thread:
         if self.expect(ok, "rename", quote(a), quote(b), flags) is None:
             return
         if src is dst:
+            # Of two names for one file, rename(2) of a BSD takes the first.
+            if self.args.bsd and a != b:
+                self.drop_link(self.take(a, ad, aname))
             return
         self.take(a, ad, aname)
         if dst is not None:
@@ -387,6 +407,8 @@ class Thread:
     def op_hold(self, weight=2):
         path, d, name, node = self.pick_name()
         slot = self.rnd.randrange(6)
+        if self.args.bsd and node is not None and node.kind not in "fd":
+            return
         if self.expect(node is not None, "hold", slot, quote(path)) \
                 is not None:
             self.held[slot] = node
@@ -433,9 +455,14 @@ class Thread:
             present = self.rnd.randrange(n)
         self.serial += 1
         self.touch(node)
-        r = self.expect(present > 0, "write", quote(path), off, n,
-                        self.serial, flags, present)
+        # The write(2) of a BSD does all of it or nothing, but what was there
+        # before may have changed.
+        ok = present == n if self.args.bsd else present > 0
+        r = self.expect(ok, "write", quote(path), off, n, self.serial, flags,
+                        present)
         if r is None:
+            if self.args.bsd and off < len(node.data) and not flags & APPEND:
+                node.unknown = True
             return
         done, end = int(r[0]), int(r[1])
         if flags & APPEND:
@@ -500,6 +527,8 @@ class Thread:
             return
         mode = self.rnd.choice((0, KEEP, PUNCH | KEEP, PUNCH | KEEP, ZERO,
                                 ZERO | KEEP, COLLAPSE, INSERT, UNSHARE))
+        if self.args.bsd:
+            mode = self.rnd.choice((0, PUNCH | KEEP))
         off, n = self.range(node)
         if mode in (COLLAPSE, INSERT) and self.rnd.random() < 0.9:
             mask = self.args.bsize - 1
@@ -669,7 +698,8 @@ class Thread:
         self.expect(True, "sync")
 
         def walk(path, node):
-            if not node.unknown:
+            # sync(2) of a BSD does not wait for data.
+            if not node.unknown and not (self.args.bsd and node.kind == "f"):
                 self.record(path, node)
             for n, c in node.names.items():
                 walk(path + "/" + n, c)
@@ -805,6 +835,7 @@ def main():
     p.add_argument("--full", type=int, default=0)
     p.add_argument("--chaos", action="store_true")
     p.add_argument("--save")
+    p.add_argument("--bsd", action="store_true")
     p.add_argument("--check")
     p.add_argument("--arg", action="append", default=[])
     p.add_argument("names", nargs="*")
