@@ -11,7 +11,8 @@ make_root() {
 	done
 	sudo cp "$3" "$mnt/etc/rc"
 	sudo cp "$1" "$mnt/xfs.kmod"
-	for p in mount_xfs conn manifest patchdev xfssh; do
+	for p in mount_xfs conn manifest patchdev xfssh \
+	    fsyncskip mbufhog; do
 		sudo cp "$(dirname "$1")/$p" "$mnt/bin/"
 	done
 	sudo mkdir -p "$mnt/out" "$mnt/mnt" "$mnt/mnt2"

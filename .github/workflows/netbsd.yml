@@ -9,13 +9,23 @@ on:
       - 'xfs/**'
       - '.github/workflows/netbsd.yml'
       - '!**.md'
+  # What takes long, or says nothing about the port, runs only by hand.
   workflow_dispatch:
+    inputs:
+      run:
+        description: what to run
+        type: choice
+        options: [soak, bugs, all]
+        default: soak
+      minutes:
+        description: of soak
+        default: '60'
 
 permissions:
   contents: read
 
 concurrency:
-  group: netbsd-${{ github.ref }}
+  group: netbsd-${{ github.ref }}-${{ inputs.run }}
   cancel-in-progress: true
 
 env:
@@ -24,6 +34,7 @@ env:
 
 jobs:
   images:
+    if: github.event_name == 'push' || inputs.run == 'all'
     runs-on: ubuntu-latest # as in user.yml, for a mkfs.xfs that is new
     timeout-minutes: 40
     steps:
@@ -156,6 +167,7 @@ jobs:
 
   # What is written here, Linux and xfs_repair look at.
   write:
+    if: github.event_name == 'push' || inputs.run == 'all'
     needs: module
     strategy:
       fail-fast: false
@@ -209,4 +221,64 @@ jobs:
             t/out
             t/repair
             t/failed.xz
+          retention-days: 5
+
+  # One file system that stays mounted and is changed all the time.
+  soak:
+    if: github.event_name == 'workflow_dispatch' && inputs.run == 'soak'
+    needs: module
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [netbsd-11, trunk]
+        what: [soak, mess]
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      SEED: ${{ github.run_number }}
+      MINUTES: ${{ inputs.minutes }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the sets
+        uses: ./.github/actions/netbsd-guest
+        with:
+          branch: ${{ matrix.branch }}
+      - name: Run
+        run: sudo sh os/netbsd/ci/write.sh kernel/nb/netbsd kernel/out/xfs.kmod sets "${SEED}400" ${{ matrix.what }} "$MINUTES"
+      - if: failure()
+        run: sudo chmod -R a+rX . && xz -T0 -k t/failed || true
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-${{ matrix.branch }}-${{ matrix.what }}
+          path: |
+            console*.log
+            t/err
+            t/out
+            t/repair
+            t/failed.xz
+          retention-days: 5
+
+  bugs:
+    if: github.event_name == 'workflow_dispatch' && inputs.run == 'bugs'
+    needs: module
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [netbsd-11, trunk]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the sets
+        uses: ./.github/actions/netbsd-guest
+        with:
+          branch: ${{ matrix.branch }}
+      - name: Look
+        run: sudo sh os/netbsd/ci/write.sh kernel/nb/netbsd kernel/out/xfs.kmod sets 0 bugs 1
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bugs-${{ matrix.branch }}
+          path: console.log
           retention-days: 5

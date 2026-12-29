@@ -274,4 +274,11 @@ mount(8) does not know go to XFS.
   at a power failure.  Linux and xfs_repair look at the result.
 * `ci/guest-short` writes more than there is memory for, so that the page daemon
   has to write.  Nothing in the scripts of `os/user/tests` makes it do so.
-* `ci/guest-rules` and `ci/guest-errors` are for what is particular to NetBSD.
+* `ci/guest-rules`, `ci/guest-flags`, `ci/guest-snapshot` and `ci/guest-errors`
+  are for what is particular to NetBSD.
+* `ci/write.sh soak` and `mess` change one file system for an hour.  They run
+  only when the workflow is started by hand.
+* `ci/guest-bugs` shows whether NetBSD still has the bugs that the port and its
+  tests work around.  It is started by hand as well.
+* `.github/workflows/readme.yml` does what README.md says, with the GENERIC
+  kernel of the last release.
