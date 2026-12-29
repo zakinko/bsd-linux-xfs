@@ -209,7 +209,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: sudo sh os/netbsd/ci/write.sh kernel/nb/netbsd kernel/out/xfs.kmod sets "${SEED}300" crash 10 ${{ matrix.mkfs }}
       - if: failure()
-        run: sudo chmod -R a+rX . && xz -T0 -k t/failed || true
+        run: sudo chmod -R a+rX . && sudo xz -T0 -k t/failed && sudo chmod a+r t/failed.xz || true
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
@@ -246,7 +246,7 @@ jobs:
       - name: Run
         run: sudo sh os/netbsd/ci/write.sh kernel/nb/netbsd kernel/out/xfs.kmod sets "${SEED}400" ${{ matrix.what }} "$MINUTES"
       - if: failure()
-        run: sudo chmod -R a+rX . && xz -T0 -k t/failed || true
+        run: sudo chmod -R a+rX . && sudo xz -T0 -k t/failed && sudo chmod a+r t/failed.xz || true
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

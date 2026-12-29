@@ -53,11 +53,16 @@ def show(path, name):
     return stat.S_ISDIR(st.st_mode)
 
 
+# After many renames of directories a path can be too long for a system call,
+# so each is entered.
 def walk(path, name):
     if not show(path, name):
         return
-    for e in os.listdir(path):
-        walk(path + b"/" + e, (b"" if name == b"/" else name) + b"/" + e)
+    os.chdir(path)
+    for e in os.listdir(b"."):
+        walk(e, (b"" if name == b"/" else name) + b"/" + e)
+    os.chdir(b"..")
 
 
+sys.setrecursionlimit(10000)
 walk(os.fsencode(sys.argv[1]), b"/")

@@ -14,10 +14,11 @@
  * gives up: a damaged file system may claim anything.
  */
 
-#include <sys/types.h>
+#include <sys/param.h>
 #include <sys/extattr.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 
 #include <dirent.h>
@@ -34,7 +35,8 @@
 
 #define CHUNK		(1024 * 1024)
 #define WINDOW		(8 * 1024 * 1024)
-#define MAXDEPTH	100
+#define MAXDEPTH	1000
+#define SHOWN_MAX	((MAXDEPTH + 1) * (4 * MAXNAMLEN + 1) + 1)
 #define NAMES_MAX	(256 * 1024)
 
 static bool use_mmap, use_handles;
@@ -42,13 +44,20 @@ static off_t maxsize = INT64_MAX;
 static unsigned long maxfiles = ULONG_MAX, nfiles;
 static int errors;
 static uint32_t crctab[256];
-static size_t toplen;		/* of the mount point, which is not printed */
+/*
+ * After many renames of directories a path can be too long for a system call,
+ * so each is entered, and a file is only known by its name there.  This is
+ * where it is from the mount point on, as it is printed.
+ */
+static char *shown;
+static size_t shownlen;
 
 static void
 complain(const char *what, const char *path)
 {
 
-	fprintf(stderr, "manifest: %s: %s: %s\n", what, path, strerror(errno));
+	fprintf(stderr, "manifest: %s: %s: %s\n", what,
+	    shownlen > 0 ? shown : path, strerror(errno));
 	errors++;
 }
 
@@ -78,28 +87,51 @@ crc_update(uint32_t c, const void *data, size_t len)
 	return ~c;
 }
 
+/* A character as it is printed; returns its length. */
+static size_t
+name_char(char to[5], unsigned char c)
+{
+
+	if (c > ' ' && c < 0x7f && c != '\\')
+		return snprintf(to, 5, "%c", c);
+	return snprintf(to, 5, "\\%03o", c);
+}
+
 static void
 put_name(const char *s, size_t len)
 {
-	unsigned char c;
+	char c[5];
 
 	while (len-- > 0) {
-		c = *s++;
-		if (c > ' ' && c < 0x7f && c != '\\')
-			putchar(c);
-		else
-			printf("\\%03o", c);
+		name_char(c, *s++);
+		fputs(c, stdout);
 	}
 }
 
 static void
-put_path(const char *path)
+put_path(void)
 {
-	const char *p = path + toplen;
 
-	if (*p == '\0')
-		p = "/";
-	put_name(p, strlen(p));
+	fputs(shownlen > 0 ? shown : "/", stdout);
+}
+
+/* The names have at most MAXNAMLEN bytes and are at most MAXDEPTH + 1. */
+static void
+enter_name(const char *s)
+{
+
+	shown[shownlen++] = '/';
+	for (; *s != '\0'; s++)
+		shownlen += name_char(shown + shownlen, *s);
+	shown[shownlen] = '\0';
+}
+
+static void
+leave_name(size_t len)
+{
+
+	shownlen = len;
+	shown[len] = '\0';
 }
 
 /*
@@ -192,7 +224,7 @@ show_xattr(const char *path, int ns, const char *name)
 	printf("x %zd %08x ", n, crc_update(0, val, n));
 	put_name(name, strlen(name));
 	putchar(' ');
-	put_path(path);
+	put_path();
 	putchar('\n');
 }
 
@@ -267,7 +299,7 @@ show(const char *path, const struct stat *st)
 	    (intmax_t)st->st_mtim.tv_sec, st->st_mtim.tv_nsec,
 	    dev ? major(st->st_rdev) : 0, dev ? minor(st->st_rdev) : 0,
 	    S_ISREG(st->st_mode) ? crc_file(path, st->st_size) : 0);
-	put_path(path);
+	put_path();
 	if (S_ISLNK(st->st_mode)) {
 		printf(" -> ");
 		put_name(target, n);
@@ -297,7 +329,7 @@ check_dirent(const char *path, const struct dirent *d, const struct stat *st)
 static void
 walk_dir(const char *path, int depth)
 {
-	char sub[PATH_MAX];
+	const size_t len = shownlen;
 	struct dirent *d;
 	DIR *dir;
 
@@ -311,16 +343,14 @@ walk_dir(const char *path, int depth)
 		complain("opendir", path);
 		return;
 	}
-	while (errno = 0, (d = readdir(dir)) != NULL) {
+	/* In a damaged file system ".." may lead elsewhere. */
+	while (errno = 0, fchdir(dirfd(dir)) == 0 &&
+	    (d = readdir(dir)) != NULL) {
 		if (strcmp(d->d_name, ".") == 0 || strcmp(d->d_name, "..") == 0)
 			continue;
-		if ((size_t)snprintf(sub, sizeof(sub), "%s/%s", path,
-		    d->d_name) >= sizeof(sub)) {
-			errno = ENAMETOOLONG;
-			complain("readdir", path);
-			continue;
-		}
-		walk(sub, d, depth);
+		enter_name(d->d_name);
+		walk(d->d_name, d, depth);
+		leave_name(len);
 	}
 	if (errno != 0)
 		complain("readdir", path);
@@ -343,6 +373,19 @@ walk(const char *path, const struct dirent *d, int depth)
 	show(path, &st);
 	if (S_ISDIR(st.st_mode))
 		walk_dir(path, depth + 1);
+}
+
+/* One is open for each directory on the way. */
+static void
+files_allow(void)
+{
+	struct rlimit r;
+
+	if (getrlimit(RLIMIT_NOFILE, &r) == -1)
+		err(1, "getrlimit");
+	r.rlim_cur = MIN(r.rlim_max, MAXDEPTH + 64);
+	if (setrlimit(RLIMIT_NOFILE, &r) == -1)
+		err(1, "setrlimit");
 }
 
 int
@@ -371,7 +414,11 @@ main(int argc, char *argv[])
 	if (optind != argc - 1)
 		return 2;
 	crc_init();
-	toplen = strlen(argv[optind]);
+	files_allow();
+	shown = malloc(SHOWN_MAX);
+	if (shown == NULL)
+		err(1, "malloc");
+	shown[0] = '\0';
 	walk(argv[optind], NULL, 0);
 	if (fflush(stdout) != 0)
 		err(1, "stdout");
