@@ -199,11 +199,13 @@ memory is short.
   between them leaves the new list with the old mode.
 * Suspension keeps callers out, which is enough for an unmount or an update.
   It does not quiesce the log or stop XFS's own workers.
-* `fss(4)` snapshots do not work, and nothing refuses them: they copy old
-  blocks through `fscow_run()` (`kern/vfs_trans.c`) from `spec_strategy()`,
-  but `os_block.c` calls the device's strategy function itself.  Before they
-  can be used, it must run `fscow_run()` for writes, and the suspension must
-  call XFS's `freeze_fs`.
+* `fss(4)` snapshots have what a crash at that moment would leave after all had
+  been synced: the log is not empty.  They cannot be mounted, since the device
+  does not tell its size with DIOCGPARTINFO and could not be written for the
+  recovery.  A copy of one can.  `fscow_run()` (`kern/vfs_trans.c`), which saves
+  the old blocks, is called by `spec_strategy()`, so all that `os_block.c`
+  writes goes through it.  It refuses the page daemon, for which a thread of the
+  device writes.
 
 ## 6. Block size and page size
 

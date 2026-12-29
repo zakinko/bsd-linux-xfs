@@ -59,9 +59,9 @@ struct nb_worker {
 };
 
 /*
- * Bufs for when there is no memory for one.  Memory gets free by writing, and
- * the page daemon itself comes here, so nobody may wait for memory.  These
- * come back when what they are used for is written.
+ * Bufs for when there is no memory for one.  Memory gets free by writing, so
+ * who writes may not wait for memory.  These come back when what they are used
+ * for is written.
  */
 #define NB_RESERVE	16
 
@@ -83,6 +83,7 @@ struct os_bdev {
 	bool		  candiscard;
 	struct nb_worker  flusher;
 	struct nb_worker  discarder;
+	struct nb_worker  pageout;
 	struct nb_reserve reserve;
 	char		  name[sizeof(((struct dkwedge_info *)0)->dkw_devname)];
 };
@@ -389,6 +390,22 @@ nb_io_transfer(struct os_io *io, int error)
 }
 
 /*
+ * What the page daemon writes.  Below spec_strategy(), a snapshot of fss(4) may
+ * have to save the old blocks first.  That sleeps, so the page daemon gets
+ * ENOMEM instead, and the pages would be lost with that error.
+ */
+static void
+nb_pageout_batch(struct os_bdev *b, struct os_io *io)
+{
+	struct os_io *next;
+
+	for (; io != NULL; io = next) {
+		next = nb_state(io)->next;
+		nb_io_transfer(io, 0);
+	}
+}
+
+/*
  * Flushing.
  */
 
@@ -516,6 +533,11 @@ os_bdev_submit(struct os_io *io)
 		nb_io_transfer(io, 0);
 		break;
 	case OS_IO_WRITE:
+		if (nb_pagedaemon()) {
+			KASSERT((io->flags & OS_IOF_PREFLUSH) == 0);
+			nb_worker_queue(&b->pageout, io);
+			break;
+		}
 		if ((io->flags & OS_IOF_PREFLUSH) == 0 ||
 		    !os_bdev_has_write_cache(b)) {
 			nb_io_transfer(io, 0);
@@ -672,13 +694,18 @@ nb_bdev_attach(struct vnode *vp, bool readonly, struct os_bdev **bp)
 	if (error)
 		goto fail;
 	error = nb_worker_start(&b->discarder, b, "xfstrim", nb_discard_batch);
-	if (error) {
-		nb_worker_stop(&b->flusher);
-		goto fail;
-	}
+	if (error)
+		goto fail_flusher;
+	error = nb_worker_start(&b->pageout, b, "xfspageout", nb_pageout_batch);
+	if (error)
+		goto fail_discarder;
 	*bp = b;
 	return 0;
 
+fail_discarder:
+	nb_worker_stop(&b->discarder);
+fail_flusher:
+	nb_worker_stop(&b->flusher);
 fail:
 	nb_reserve_destroy(&b->reserve);
 	kmem_free(b, sizeof(*b));
@@ -689,6 +716,7 @@ void
 nb_bdev_detach(struct os_bdev *b)
 {
 
+	nb_worker_stop(&b->pageout);
 	nb_worker_stop(&b->discarder);
 	nb_worker_stop(&b->flusher);
 	nb_reserve_destroy(&b->reserve);
