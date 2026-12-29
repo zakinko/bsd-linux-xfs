@@ -137,7 +137,8 @@ nb_alloc(size_t size, bool sleep)
 /*
  * Below freemin a thread that may sleep is about to wait for the page
  * daemon.  Get the reclaim thread going first: what it is waiting for may be
- * in our caches.
+ * in our caches.  The number of free pages may be a tick old, and memory can
+ * be gone before it says so.
  */
 void *
 os_alloc(size_t size, int flags)
@@ -155,8 +156,10 @@ os_alloc(size_t size, int flags)
 	if (__predict_false(uvm_availmem(true) < uvmexp.freemin))
 		nb_reclaim_kick();
 	p = nb_alloc(size, sleep);
-	if (p == NULL)
+	if (p == NULL) {
+		nb_reclaim_kick();
 		return NULL;
+	}
 	if (flags & OS_M_ZERO)
 		memset(p, 0, size);
 #ifdef XPORT_SELFTEST

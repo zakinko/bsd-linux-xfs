@@ -565,14 +565,14 @@ st_reclaim(void)
 	    OS_M_NOSLEEP) == NULL);
 	ST_WAIT(h.scans != 0);
 
-	/* Then without anybody asking. */
+	/* Then because there is no more, however much was in other caches. */
 	h.scans = 0;
-	for (n = 0; n < limit && h.scans == 0; n++) {
+	for (n = 0; h.scans == 0; n++) {
 		if (!st_hoard_add(&h))
 			break;
 	}
 	ST_WAIT(h.scans != 0);
-	printf("xfs selftest: asked for memory after %lu of %lu pages\n",
+	printf("xfs selftest: asked for memory after %lu pages of %lu\n",
 	    n, limit);
 	os_reclaim_unregister(r);
 
