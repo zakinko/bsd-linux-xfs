@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Part of guest-write-rc: two things in NetBSD that the port or its tests work
+# around, without XFS.  This only tells what it sees; once NetBSD does better,
+# nb_putpages_sync() and the e1000 in guest.py can go.
+
+echo "T fsync(2) and busy pages, on FFS with blocks of 32 KB"
+newfs -I -O 2 -b 32k -f 4k /dev/r${disk#/dev/} > /var/shm/newfs 2>&1 ||
+    fail "newfs: $(tail -3 /var/shm/newfs)"
+mount -t ffs $disk /mnt || fail mount
+for alone in -c ""; do
+	fsyncskip $alone /mnt/file /dev/r${disk#/dev/} 5000 > /var/shm/out 2>&1 ||
+	    fail "fsyncskip"
+	sed 's/^/T /' /var/shm/out
+done
+umount /mnt || fail umount
+
+# address of the interface, address at the other end
+starve() {
+	if=$1 peer=$3
+	echo "T $if without mbuf clusters"
+	ifconfig $if inet $2 netmask 255.255.255.0 up || fail "$if"
+	answers "before"
+	mbufhog 40 &
+	sleep 10
+	ping -n -q -c 4000 -i 0.004 $peer 2>&1 | sed -n 's/^.*packets/T meanwhile: &/p'
+	netstat -m | sed 's/^/T /;3q'
+	wait
+	sleep 5
+	netstat -m | sed 's/^/T /;3q'
+	answers "with clusters again"
+	vmstat -e | grep "^$if" | sed -n 's/^/T /; /mbuf\|enq/p'
+	ifconfig $if down; ifconfig $if up
+	sleep 1
+	answers "after down and up"
+	ifconfig $if down
+}
+answers() {
+	ping -n -q -c 5 -w 10 $peer 2>&1 | sed -n "s/^.*packets/T $1: &/p"
+}
+sysctl -w net.inet.ip.dad_count=0 > /dev/null
+sysctl kern.mbuf.nmbclusters | sed 's/^/T /'
+starve wm0 10.0.2.15 10.0.2.2
+starve vioif0 10.0.3.15 10.0.3.2

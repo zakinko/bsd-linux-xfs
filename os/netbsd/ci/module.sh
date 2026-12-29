@@ -28,6 +28,9 @@ if [ -n "${SYSROOT:-}" ]; then
 	for p in conn manifest patchdev; do
 		$cc -o "$out/$p" "$here/tools/$p.c"
 	done
+	for p in fsyncskip mbufhog; do
+		$cc -o "$out/$p" "$here/tools/$p.c" -lpthread
+	done
 	# A table of functions, which do not all need all of their arguments.
 	$cc -Wno-unused-parameter -o "$out/xfssh" "$here/tools/xfssh.c" \
 	    -lpthread

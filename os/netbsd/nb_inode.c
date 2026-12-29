@@ -352,13 +352,6 @@ nb_inode_setattr(struct inode *ip, unsigned int what, const struct nb_attr *a)
 	return xport_setattr(ip, &ia);
 }
 
-/*
- * Data
- */
-int
-nb_inode_write(struct inode *ip, struct os_uio *uio, int64_t *pos, size_t len,
-    bool append, bool dsync, bool sync, size_t *done)
-{
 /* Those of NB_FLAGS that are not among flags are cleared. */
 int
 nb_inode_setflags(struct inode *ip, unsigned int flags)
@@ -372,6 +365,13 @@ nb_inode_setflags(struct inode *ip, unsigned int flags)
 	return xport_setflags(ip, set, all & ~set);
 }
 
+/*
+ * Data
+ */
+int
+nb_inode_write(struct inode *ip, struct os_uio *uio, int64_t *pos, size_t len,
+    bool append, bool dsync, bool sync, size_t *done)
+{
 	const int flags = (append ? XPORT_IO_APPEND : 0) |
 	    (dsync ? XPORT_IO_DSYNC : 0) | (sync ? XPORT_IO_SYNC : 0);
 	loff_t off = *pos;

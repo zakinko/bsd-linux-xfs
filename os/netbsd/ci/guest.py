@@ -20,7 +20,9 @@
 #	-E writes	have every request fail after so many
 #
 # The environment has KERNEL and ROOT, an image made by make_root with
-# guest-write-rc.  The console goes to the file CONSOLE, if it is set.
+# guest-write-rc.  The console goes to the file CONSOLE, if it is set.  With
+# LIMIT the guest may take so many seconds, and with VIOIF it gets a second
+# network interface, a vioif(4).
 
 import getopt
 import os
@@ -77,6 +79,8 @@ class Guest:
                 # vioif(4) stops for good when it cannot get an mbuf for any
                 # of its receive buffers.  wm(4) keeps those it has.
                 "-nic", "user,model=e1000"]
+        if os.environ.get("VIOIF"):
+            opts += ["-nic", "user,model=virtio,net=10.0.3.0/24"]
         if os.access("/dev/kvm", os.W_OK):
             opts += ["-enable-kvm", "-cpu", "host"]
         disks = [("root", os.environ["ROOT"], "snapshot=on"),

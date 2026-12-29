@@ -8,6 +8,10 @@
 #
 # WHAT is	rules	what guest-rules, -flags, -snapshot and -errors do
 #		short	have it write more than there is memory for
+#		soak	change one file system for so many minutes, ROUNDS,
+#			with every answer checked
+#		mess	the same with threads in each other's way
+#		bugs	see whether NetBSD still has those that we avoid
 #		or else as for os/user/tests/rw.sh, which has guest.py in place
 #			of xfsrw and xfsread
 
@@ -21,7 +25,7 @@ tests=$here/../../user/tests
 # The root is written to by nobody, so one does for all.
 if [ ! -f root.img ]; then
 	mkdir -p extra
-	for f in rules errors short flags snapshot; do
+	for f in rules errors short flags snapshot bugs; do
 		cp "$here/guest-$f" extra/
 	done
 	make_root "$module" "$sets" "$here/guest-write-rc"
@@ -142,11 +146,31 @@ short() {
 	umount mnt
 }
 
+# One mount all the time, with little memory.  It may run out of space, too.
+long() {
+	mode=$1 more=$2
+	shift 2
+	LIMIT=$((rounds * 60 + 1800)) OPS=1000000000
+	export LIMIT OPS
+	MODEL="--bsd --seconds $((rounds * 60)) $more" \
+	    sh "$tests/rw.sh" obj t "$seed" 1 "$mode" "$@" || bad=1
+	cat daemon.log
+}
+
+bugs() {
+	rm -f bugs.img
+	truncate -s 256M bugs.img
+	VIOIF=yes obj/xfsrw bugs.img guest-bugs || fail "guest-bugs"
+}
+
 rm -f daemon.log
 touch daemon.log
 case $what in
 rules)	rules "$@";;
 short)	short "$@";;
+soak)	long full "--full 400 --arg=-p --arg=2000" "$@";;
+mess)	long chaos "" "$@";;
+bugs)	bugs;;
 *)	MODEL="--bsd" sh "$tests/rw.sh" obj t "$seed" "$rounds" "$what" "$@" ||
 	    bad=1
 	;;
