@@ -24,6 +24,12 @@
 #include "xfs_iomap.h"
 #include "xport.h"
 
+bool
+xport_nocase(struct super_block *sb)
+{
+	return xfs_has_asciici(XFS_M(sb));
+}
+
 /*
  * Where the data of a file is.
  */

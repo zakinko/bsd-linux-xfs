@@ -61,6 +61,12 @@ int	 xport_sync(struct super_block *);
 int	 xport_statfs(struct super_block *, struct kstatfs *);
 
 /*
+ * Are "a" and "A" one name?  Then a cache of names that tells them apart must
+ * not keep that a name is not there.
+ */
+bool	 xport_nocase(struct super_block *);
+
+/*
  * See os_vfs.h.  attach fails with EBUSY if the inode has an object already,
  * in which case the reference stays with the caller.
  */
