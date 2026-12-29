@@ -30,6 +30,5 @@ typedef pthread_mutex_t	os_mutex_t;
 typedef pthread_mutex_t	os_spin_t;
 typedef pthread_cond_t	os_cv_t;
 typedef pthread_t	os_thread_t;
-typedef pthread_once_t	os_once_t;
 
 #endif /* _TESTS_DATA_OS_DEP_H_ */

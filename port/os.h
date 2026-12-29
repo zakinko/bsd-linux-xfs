@@ -28,7 +28,7 @@
  * va_list, offsetof, the mem* and str* functions, snprintf and vsnprintf,
  * the errno values, and OS_PAGE_SHIFT as a compile time constant.
  *
- * Opaque types: os_mutex_t, os_spin_t, os_cv_t, os_thread_t, os_once_t.
+ * Opaque types: os_mutex_t, os_spin_t, os_cv_t and os_thread_t.
  */
 #include "os_dep.h"
 
@@ -67,7 +67,8 @@ bool	 os_mutex_owned(os_mutex_t *m);		/* for assertions only */
  *
  * Linux has nothing to undo an init, so memory with a lock in it, also on the
  * stack, is freed and used again without a call of os_spin_destroy.  The same
- * goes for condition variables.
+ * goes for mutexes and condition variables: none of them may be on a list, or
+ * own memory.
  */
 void	 os_spin_init(os_spin_t *s, const char *name);
 void	 os_spin_destroy(os_spin_t *s);
@@ -81,8 +82,12 @@ bool	 os_spin_owned(os_spin_t *s);		/* for assertions only */
  * lock and has it again on return.  Wakeups may be spurious.  Signal and
  * broadcast may be called in completion context.
  *
- * os_cv_timedwait returns false if the time ran out.  os_cv_wait_sig
- * returns false if a signal is pending for the thread.
+ * os_cv_timedwait returns false if the time ran out.  It waits for a tick of
+ * the clock at least, however short the time.  os_cv_wait_sig returns false if
+ * a signal is pending for the thread.
+ *
+ * The name of a condition variable, a mutex or a spin lock is not copied and
+ * has to stay for as long as the thing itself.
  */
 void	 os_cv_init(os_cv_t *cv, const char *name);
 void	 os_cv_destroy(os_cv_t *cv);
@@ -96,7 +101,8 @@ void	 os_cv_broadcast(os_cv_t *cv);
  * Threads.  os_thread_self identifies the caller and is never NULL.
  * os_thread_local points at a word that belongs to the calling thread, is
  * zero to begin with, and is only for port/: it holds what Linux keeps in
- * current->flags and current->journal_info.
+ * current->flags and current->journal_info.  It may have to be allocated when
+ * a thread first asks for it, so that call may sleep.
  */
 struct os_tls {
 	unsigned int	 flags;
@@ -125,7 +131,8 @@ unsigned int os_cpu(void);		/* a hint; less than os_ncpu() */
 /*
  * Readers that take no lock.  os_rcu_call runs fn in thread context once
  * every reader that was inside when it was called has left.  Readers do not
- * sleep, and may enter again while inside.  os_rcu_call may be called in completion context.
+ * sleep, and may enter again while inside.  os_rcu_call may be called in
+ * completion context.
  */
 struct os_rcu {
 	struct os_rcu	 *next;

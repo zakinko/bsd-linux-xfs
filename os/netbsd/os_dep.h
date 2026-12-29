@@ -42,8 +42,6 @@ typedef struct {
 	os_cv_t	  nb_cv;
 } os_mutex_t;
 
-typedef struct { volatile unsigned int nb_done; } os_once_t;
-
 typedef struct {
 	void	 *nb_lwp;
 	void	(*nb_fn)(void *);
