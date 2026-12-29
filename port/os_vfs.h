@@ -53,15 +53,16 @@ struct os_uio;
  *
  *	i_rwsem			reading takes it shared, all else exclusive
  *	invalidate_lock		keeps space from being taken from under cached
- *				data; a write to a mapped page takes it shared
+ *				data; faults on mapped pages take it shared
  *	the system's own	for its pages, and pages that are busy
  *	transactions, ILOCK	in xport_read_map and xport_writeback
  *
  * No function here is called with a transaction or ILOCK held, but for
  * os_vn_dirty.  So all of them may read, write back and wait for pages.  A
  * program's memory may be a mapping of this very file.  Its page fault must
- * not take either of the first two locks for reading, and for writing it may
- * take invalidate_lock only, by way of xport_write_fault.
+ * not take i_rwsem.  It takes invalidate_lock, for reading by way of
+ * xport_read_fault_enter if the page is not in the cache, and for writing by
+ * way of xport_write_fault.
  *
  *			i_rwsem		invalidate_lock
  *	os_vn_read	shared		-

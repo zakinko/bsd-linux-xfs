@@ -185,8 +185,8 @@ int	 xport_setattr(struct inode *, struct iattr *);
  * them.
  *
  * Nothing keeps the map true after the return but the caller's holding
- * i_rwsem, or having the range busy in its cache, which os_vn_discard waits
- * for.  Takes ILOCK, may read from the disk and allocate memory, and starts no
+ * i_rwsem, being between xport_read_fault_enter and exit, or having the range
+ * busy in its cache since before the call, which os_vn_discard waits for.  Takes ILOCK, may read from the disk and allocate memory, and starts no
  * transaction.
  */
 int	 xport_read_map(struct inode *, loff_t pos, u64 len, struct iomap *);
@@ -243,6 +243,16 @@ void	 xport_size_raise(struct inode *, int64_t size);
  */
 int	 xport_write_fault(struct inode *, loff_t pos, size_t len,
 	    int (*ready)(void *arg), void *arg);
+
+/*
+ * A process wants to read a page that is mapped and not in the cache.  From
+ * xport_read_map until the page is busy and its data has been asked for, its
+ * blocks must not be given to others.  Reading through xport_read needs none
+ * of this, as that holds i_rwsem.  The thread that enters must also exit, and
+ * must have no page busy when it enters.
+ */
+void	 xport_read_fault_enter(struct inode *);
+void	 xport_read_fault_exit(struct inode *);
 
 /*
  * A piece of dirty data for xport_writeback.  The system fills in the first

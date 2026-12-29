@@ -350,6 +350,18 @@ xport_write_fault(struct inode *ip, loff_t pos, size_t len,
 	return (ret & VM_FAULT_SIGBUS) ? EFAULT : 0;
 }
 
+void
+xport_read_fault_enter(struct inode *ip)
+{
+	down_read(&ip->i_mapping->invalidate_lock);
+}
+
+void
+xport_read_fault_exit(struct inode *ip)
+{
+	up_read(&ip->i_mapping->invalidate_lock);
+}
+
 int
 xport_writeback(struct inode *ip, struct xport_wb **wbs, unsigned int n)
 {
