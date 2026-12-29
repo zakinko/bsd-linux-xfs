@@ -10,7 +10,7 @@ sum() {
 
 for how in rw ro; do
 	mount_xfs -o $how $disk /mnt || fail "mount $how"
-	if fssconfig -c fss0 /mnt /var/shm/backing 2> /var/shm/err; then
+	if fssconfig -c fss0 /mnt /var/shm/backing 65536 64m 2> /var/shm/err; then
 		echo "T $how: there is a snapshot"
 		before=$(sum)
 		mount_xfs -o update,rw $disk /mnt || fail "update"
