@@ -21,7 +21,10 @@
 #include "xfs_healthmon.h"
 #include "xfs_icache.h"
 #include "xfs_ioctl.h"
+#include "xfs_inode_util.h"
 #include "xfs_iomap.h"
+#include "xfs_iops.h"
+#include "xfs_trans.h"
 #include "xport.h"
 
 bool
@@ -91,6 +94,59 @@ xport_writeback_nowait(struct inode *inode, struct xport_wb *wb)
 
 	/* The blocks stay the file's: the data is marked as being written. */
 	return ok ? xport_wb_overwrite(inode, wb, &map, end) : EAGAIN;
+}
+
+/*
+ * The flags of a file.
+ */
+#define GLUE_XFLAGS	(FS_XFLAG_IMMUTABLE | FS_XFLAG_APPEND | \
+			 FS_XFLAG_NODUMP)
+
+static u16
+glue_diflags(u32 xflags)
+{
+	return ((xflags & FS_XFLAG_IMMUTABLE) ? XFS_DIFLAG_IMMUTABLE : 0) |
+	    ((xflags & FS_XFLAG_APPEND) ? XFS_DIFLAG_APPEND : 0) |
+	    ((xflags & FS_XFLAG_NODUMP) ? XFS_DIFLAG_NODUMP : 0);
+}
+
+/* Returns a negative errno. */
+static int
+glue_setflags(struct xfs_inode *ip, u16 set, u16 clear)
+{
+	struct xfs_mount *mp = ip->i_mount;
+	struct xfs_trans *tp;
+	int error;
+
+	error = xfs_trans_alloc_inode(ip, &M_RES(mp)->tr_ichange, 0, 0, false,
+	    &tp);
+	if (error != 0)
+		return error;
+	ip->i_diflags = (ip->i_diflags & ~clear) | set;
+	xfs_diflags_to_iflags(ip, false);
+	xfs_trans_ichgtime(tp, ip, XFS_ICHGTIME_CHG);
+	xfs_trans_log_inode(tp, ip, XFS_ILOG_CORE);
+	if (xfs_has_wsync(mp))
+		xfs_trans_set_sync(tp);
+	error = xfs_trans_commit(tp);
+	xfs_iunlock(ip, XFS_ILOCK_EXCL);
+	return error;
+}
+
+int
+xport_setflags(struct inode *inode, u32 set, u32 clear)
+{
+	int error;
+
+	if (((set | clear) & ~GLUE_XFLAGS) != 0)
+		return EINVAL;
+	if (sb_rdonly(inode->i_sb))
+		return EROFS;
+	inode_lock(inode);
+	error = glue_setflags(XFS_I(inode), glue_diflags(set),
+	    glue_diflags(clear));
+	inode_unlock(inode);
+	return xport_errno_out(error);
 }
 
 /*

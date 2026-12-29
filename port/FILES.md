@@ -40,7 +40,7 @@ the cache is not offered.
 
 | File | Instead |
 |---|---|
-| `xfs_ioctl.c`, `xfs_ioctl32.c`, `xfs_handle.c`, `xfs_fsmap.c`, `xfs_verify_media.c` | Linux ioctls; not offered yet. Changing `FS_XFLAG_*` flags fails with `EOPNOTSUPP` |
+| `xfs_ioctl.c`, `xfs_ioctl32.c`, `xfs_handle.c`, `xfs_fsmap.c`, `xfs_verify_media.c` | Linux ioctls; not offered yet. `xport_setflags()` changes the flags that all systems know |
 | `xfs_export.c` | File handles are made differently everywhere; the system needs `xfs_iget` and the generation number |
 | `xfs_healthmon.c` | Tells a daemon about damage; without the ioctl nobody can listen |
 | `xfs_sysctl.c` | The values are in `xfs_globals.c`; the system may offer `xfs_params` its own way |

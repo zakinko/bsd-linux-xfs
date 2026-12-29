@@ -183,6 +183,14 @@ int	 xport_rename(struct inode *sdir, const char *sname, size_t slen,
 int	 xport_setattr(struct inode *, struct iattr *);
 
 /*
+ * Set and clear flags of a file, of FS_XFLAG_IMMUTABLE, FS_XFLAG_APPEND and
+ * FS_XFLAG_NODUMP; EINVAL for any other.  xport_getattr() tells of them.  What
+ * is changed through names, attributes and data heeds the first two from then
+ * on, but whoever has the file mapped or dirty data in the cache may finish.
+ */
+int	 xport_setflags(struct inode *, u32 set, u32 clear);
+
+/*
  * Where the data of a file is, for reading.  Gives the map that holds pos,
  * which is before the end of len bytes to look at; see linux/iomap.h.  A
  * type of IOMAP_MAPPED means that byte p of the file is byte
