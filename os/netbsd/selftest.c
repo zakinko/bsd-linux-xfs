@@ -559,6 +559,12 @@ st_reclaim(void)
 	nb_reclaim_kick();
 	ST_WAIT(h.count < 100);
 
+	/* An allocation that fails asks as well. */
+	h.scans = 0;
+	ST_CHECK(os_alloc((size_t)1 << (sizeof(size_t) * NBBY - 4),
+	    OS_M_NOSLEEP) == NULL);
+	ST_WAIT(h.scans != 0);
+
 	/* Then without anybody asking. */
 	h.scans = 0;
 	for (n = 0; n < limit && h.scans == 0; n++) {
