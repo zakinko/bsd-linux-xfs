@@ -1,0 +1,33 @@
+# What the module job of netbsd.yml has made, in "kernel", the sets of NetBSD,
+# in "sets", and what a runner needs to boot them and to look at XFS.
+name: netbsd-guest
+description: Get ready to boot the NetBSD kernel with the module
+inputs:
+  branch:
+    description: of NetBSD
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: kernel-${{ inputs.branch }}
+        path: kernel
+    - id: month
+      shell: bash
+      run: echo "month=$(date +%Y-%m)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@v4
+      with:
+        path: sets
+        key: sets-${{ inputs.branch }}-${{ steps.month.outputs.month }}
+        fail-on-cache-miss: true
+    - shell: bash
+      run: |
+        sudo apt-get -q update
+        sudo apt-get -qy install qemu-system-x86 e2fsprogs xfsprogs attr acl
+        sudo modprobe xfs ||
+            sudo apt-get -qy install "linux-modules-extra-$(uname -r)"
+        sudo modprobe xfs
+        sudo chmod 666 /dev/kvm
+        chmod +x kernel/out/* || true
+        ls -l kernel kernel/*

@@ -34,10 +34,12 @@ disk log extlog.img.log
 echo 'opts_extlog=,logdev=/dev/$disk_log' >> extra/disks
 disk dirty default.img.dirty
 disk acl acl.img
+ln -sf "$images/default.img.dirty" dirtyro.img
 
 make_root "$module" "$sets" "$here/guest-mount-rc"
 rc=0
 LINES_SHOWN=400 boot "$kernel" 2400 $(blk root 8 readonly=off) \
+    $(blk dirtyro 9 readonly=on) \
     -device virtio-scsi-pci,addr=11,id=scsi0 $drives || rc=1
 
 for i in $all; do

@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Included by guest-write-rc: the disk begins to fail while files are written.
+# Somebody has to hear about it, and the unmount must end.
+
+m=/mnt
+mount_xfs $disk $m || fail mount
+heard=0
+for i in 1 2 3 4; do
+	(j=0
+	while [ $j -lt 400 ]; do
+		dd if=/dev/zero of=$m/$i.$j bs=64k count=20 2> /dev/null &&
+		    fsync $m/$i.$j 2> /dev/null || exit 1
+		j=$((j + 1))
+	done) &
+	pids="$pids $!"
+done
+for p in $pids; do
+	wait $p || heard=$((heard + 1))
+done
+echo "T $heard of 4 heard of the error"
+[ $heard = 4 ] || fail "some did not"
+umount $m || umount -f $m || fail umount

@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Included by guest-write-rc: what NetBSD expects of a file system that is
+# mounted for writing, on the disk that write.sh has made with a directory
+# "acl" in it.
+
+m=/mnt
+echo 'g2001:*:2001:' >> /etc/group
+for u in 1001 1002 1003; do
+	g=100; [ $u != 1003 ] || g=2001
+	echo "u$u::$u:$g::0:0::/:/bin/sh" >> /etc/master.passwd
+done
+pwd_mkdb -p /etc/master.passwd
+
+# as USER COMMAND
+as() {
+	su -m "u$1" -c "$2" > /dev/null 2>&1
+}
+# mode FILE: its permissions and owners
+mode() {
+	stat -f '%Lp %u %g' "$1"
+}
+is() {
+	[ "$1" = "$2" ] || fail "$3: $1 and not $2"
+}
+
+echo "T owners and permissions"
+mount_xfs $disk $m || fail mount
+chmod 1777 $m
+mkdir $m/d && chown 1001:2001 $m/d && chmod 755 $m/d
+as 1001 "umask 022; echo x > $m/d/f" || fail "create as owner"
+is "$(mode $m/d/f)" "644 1001 2001" "the group is that of the directory"
+as 1002 "echo x > $m/d/g" && fail "created without permission"
+as 1002 "echo x >> $m/d/f" && fail "written without permission"
+as 1002 "rm -f $m/d/f" && fail "removed without permission"
+as 1002 "chmod 777 $m/d/f" && fail "chmod by another"
+as 1001 "chown 1002 $m/d/f" && fail "chown by the owner"
+as 1001 "echo x > $m/one" || fail "create in a sticky directory"
+as 1002 "rm -f $m/one" && fail "removed from a sticky directory"
+as 1002 "mv $m/one $m/two" && fail "renamed in a sticky directory"
+cp /bin/cat $m/cat && chmod 6755 $m/cat && chown 1001:100 $m/cat
+chmod 6755 $m/cat; chmod 6777 $m/cat
+as 1002 "echo x >> $m/cat"
+is "$(stat -f %p $m/cat)" 100777 "set-id bits after a write by another"
+chflags nodump $m/one 2> /dev/null && fail chflags
+
+echo "T names"
+echo 1 > $m/a; ln $m/a $m/b; is "$(stat -f %l $m/a)" 2 links
+mv $m/a $m/b2; is "$(cat $m/b2)" 1 mv
+mkdir -p $m/x/y/z; mv $m/x $m/x/y/z 2> /dev/null && fail "moved into itself"
+rmdir $m/x 2> /dev/null && fail "rmdir of a full directory"
+unlink $m/x 2> /dev/null && fail "unlink of a directory"
+mkdir $m/e; mv $m/x/y $m/e/ && (cd $m/e/y/z/../.. && is "$(/bin/pwd)" $m/e ..)
+echo 2 > $m/c; mv -f $m/c $m/b2; is "$(cat $m/b2)" 2 "mv over a file"
+exec 5<> $m/b2; rm $m/b2; echo 3 >&5; exec 5>&-
+ln -s b $m/s && is "$(cat $m/s)" 1 "symbolic link"
+mkfifo $m/p && { echo 4 > $m/p & is "$(cat $m/p)" 4 fifo; wait; }
+mknod $m/null c 2 2 && echo 5 > $m/null || fail "device"
+
+echo "T programs run from it, and may not be changed meanwhile"
+cp /bin/sleep $m/sleep && $m/sleep 3 & sleep 1
+(echo x >> $m/sleep) 2> /dev/null && fail "a running program was written to"
+wait
+$m/cat $m/b > /dev/null || fail "run cat"
+
+echo "T many files at a time"
+for i in 1 2 3 4; do
+	(cp -Rp /usr/share $m/share$i || fail "cp $i") &
+done
+wait
+umount $m || fail umount
+mount_xfs $disk $m || fail "mount again"
+for i in 1 2 3 4; do
+	diff -r /usr/share $m/share$i > /dev/null || fail "share$i differs"
+done
+rm -rf $m/share2 $m/share4 || fail "rm -r"
+
+echo "T limits and space"
+(ulimit -f 100; trap '' XFSZ
+    dd if=/dev/zero of=$m/limited bs=64k count=10 2> /dev/null) &&
+    fail "ulimit -f"
+free=$(df -k $m | awk 'NR == 2 { print $4 }')
+dd if=/dev/zero of=$m/full bs=1m 2> /dev/null && fail "it never got full"
+sync
+echo x > $m/more 2> /dev/null
+rm -f $m/full $m/more
+# what was freed is given back in the background
+sleep 3; sync; sleep 3
+now=$(df -k $m | awk 'NR == 2 { print $4 }')
+[ $((free - now)) -lt 5000 ] || fail "free: $free KB before, $now KB after"
+
+echo "T from writing to reading, and back"
+exec 5> $m/open
+mount_xfs -o update,ro $disk $m 2> /dev/null && fail "ro with an open file"
+exec 5>&-
+echo later > $m/later
+mount_xfs -o update,ro $disk $m || fail "update,ro"
+(echo x > $m/later) 2> /dev/null && fail "written after update,ro"
+is "$(cat $m/later)" later "read after update,ro"
+mount_xfs -o update,rw $disk $m || fail "update,rw"
+echo again > $m/later || fail "write after update,rw"
+
+echo "T access control lists"
+# made by write.sh: user 1001 may do all with what is made in there
+[ $(getextattr -q system trusted.SGI_ACL_FILE $m/acl/old | wc -c) -ge 64 ] ||
+    fail "the list is no attribute"
+as 1001 "cat $m/acl/old" || fail "old: 1001"
+as 1002 "cat $m/acl/old" && fail "old: 1002"
+(umask 007; echo new > $m/acl/new; mkdir $m/acl/newdir
+    echo new > $m/acl/newdir/deep)
+for f in new newdir/deep; do
+	as 1001 "cat $m/acl/$f" || fail "$f: 1001"
+	as 1002 "cat $m/acl/$f" && fail "$f: 1002"
+done
+chmod 600 $m/acl/old		# is the mask
+as 1001 "cat $m/acl/old" && fail "chmod 600: 1001"
+chmod 660 $m/acl/old
+as 1001 "cat $m/acl/old" || fail "chmod 660: 1001"
+
+echo "T forced unmount while files are written"
+for i in 1 2 3 4; do
+	dd if=/dev/zero of=$m/gone$i bs=64k count=100000 > /dev/null 2>&1 &
+done
+$m/sleep 20 > /dev/null 2>&1 &
+sleep 2
+umount $m 2> /dev/null && fail "unmounted in use"
+umount -f $m || fail "umount -f"
+wait
+mount_xfs $disk $m || fail "mount after umount -f"
+is "$(cat $m/later)" again "after umount -f"
+rm -f $m/gone* $m/limited $m/open
+umount $m || fail "last umount"

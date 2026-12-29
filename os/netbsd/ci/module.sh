@@ -25,7 +25,10 @@ if [ -n "${SYSROOT:-}" ]; then
 	cc="$cc -Wall -Wextra -Werror"
 	$cc -I "$here/.." -o "$out/mount_xfs" "$here/../mount_xfs/mount_xfs.c" \
 	    -lutil
-	for p in manifest patchdev; do
+	for p in conn manifest patchdev; do
 		$cc -o "$out/$p" "$here/tools/$p.c"
 	done
+	# A table of functions, which do not all need all of their arguments.
+	$cc -Wno-unused-parameter -o "$out/xfssh" "$here/tools/xfssh.c" \
+	    -lpthread
 fi

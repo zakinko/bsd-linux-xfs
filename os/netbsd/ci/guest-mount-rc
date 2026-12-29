@@ -6,7 +6,7 @@
 
 PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
 # without /etc/fstab, mount(8) would ask for "root_device"
-(cd /dev && sh MAKEDEV ld0 > /dev/null 2>&1)
+(cd /dev && sh MAKEDEV ld0 ld1 > /dev/null 2>&1)
 mount_ext2fs -o update,rw /dev/ld0d / || echo "T FAIL cannot write to the root"
 mount -t tmpfs tmpfs /var/shm
 . /extra/disks
@@ -38,11 +38,14 @@ for i in $images; do
 done
 
 echo "T a log to be replayed"
-xmount ro /dev/$disk_dirty /mnt && fail "mounted with a dirty log"
-xmount ro,norecovery /dev/$disk_dirty /mnt || fail "norecovery"
+xmount ro /dev/ld1d /mnt && fail "a dirty log on a read-only disk"
+xmount rw /dev/ld1d /mnt && fail "a read-only disk for writing"
+xmount ro,norecovery /dev/ld1d /mnt || fail "norecovery"
 ls /mnt > /dev/null || fail "ls with norecovery"
 umount /mnt || fail "umount with norecovery"
-xmount rw /dev/$disk_default /mnt && fail "mounted for writing"
+xmount ro /dev/$disk_dirty /mnt || fail "replay for reading only"
+[ -f /mnt/late/file ] || fail "nothing was replayed"
+umount /mnt || fail "umount after replay"
 xmount ro,nonsense /dev/$disk_default /mnt && fail "nonsense accepted"
 
 echo "T the rules of a read-only file system"

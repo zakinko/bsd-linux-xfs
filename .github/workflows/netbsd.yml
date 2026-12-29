@@ -48,7 +48,6 @@ jobs:
           retention-days: 2
 
   module:
-    needs: images
     strategy:
       fail-fast: false
       matrix:
@@ -106,33 +105,105 @@ jobs:
       - name: Module
         id: module
         run: SYSROOT=$PWD/sysroot sh os/netbsd/ci/module.sh "$HOME/nb" "$HOME/out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ matrix.branch }}
+          path: |
+            ~/nb/netbsd
+            ~/out
+          retention-days: 5
+
+  # What was written elsewhere is read here.
+  read:
+    needs: [images, module]
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [netbsd-11, trunk]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the sets
+        uses: ./.github/actions/netbsd-guest
+        with:
+          branch: ${{ matrix.branch }}
       - name: Self-test
         run: |
-          sudo apt-get -q update && sudo apt-get -qy install qemu-system-x86 e2fsprogs xfsprogs
-          sudo modprobe xfs ||
-              sudo apt-get -qy install "linux-modules-extra-$(uname -r)"
-          sudo chmod 666 /dev/kvm
           mkdir -p self
           cd self
-          sh ../os/netbsd/ci/run.sh "$HOME/nb/netbsd" "$HOME/out/xfs.kmod" ../sets
+          sh ../os/netbsd/ci/run.sh ../kernel/nb/netbsd ../kernel/out/xfs.kmod ../sets
       - uses: actions/download-artifact@v4
-        if: ${{ !cancelled() && steps.module.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         with:
           name: images
       - name: Mount
-        if: ${{ !cancelled() && steps.module.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: |
           mkdir mnt
           sudo tar --zstd -C mnt -xSf img.tar.zst
           cd mnt
           sudo chown -R "$(id -u)" img
-          sh ../os/netbsd/ci/mount.sh "$HOME/nb/netbsd" "$HOME/out/xfs.kmod" ../sets img "$ROUNDS"
+          sh ../os/netbsd/ci/mount.sh ../kernel/nb/netbsd ../kernel/out/xfs.kmod ../sets img "$ROUNDS"
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: console-${{ matrix.branch }}
+          name: console-read-${{ matrix.branch }}
           path: |
             self/console.log
             mnt/console.log
-            ~/out/xfs.kmod
+          retention-days: 5
+
+  # What is written here, Linux and xfs_repair look at.
+  write:
+    needs: module
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [netbsd-11, trunk]
+        name: [default, b1k, b64k, new]
+        include:
+          - name: b1k
+            mkfs: -b size=1024
+          - name: b64k
+            mkfs: -b size=65536
+          - name: new
+            mkfs: -m metadir=1 -n parent=1 -i exchange=1
+    runs-on: ubuntu-latest # as in user.yml, for a mkfs.xfs that is new
+    timeout-minutes: 90
+    env:
+      SEED: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the sets
+        uses: ./.github/actions/netbsd-guest
+        with:
+          branch: ${{ matrix.branch }}
+      - name: Rules
+        run: sudo sh os/netbsd/ci/write.sh kernel/nb/netbsd kernel/out/xfs.kmod sets 0 rules 1 ${{ matrix.mkfs }}
+      - name: Run
+        if: ${{ !cancelled() }}
+        run: sudo sh os/netbsd/ci/write.sh kernel/nb/netbsd kernel/out/xfs.kmod sets "${SEED}000" run 4 ${{ matrix.mkfs }}
+      - name: Full
+        if: ${{ !cancelled() }}
+        run: sudo sh os/netbsd/ci/write.sh kernel/nb/netbsd kernel/out/xfs.kmod sets "${SEED}100" full 4 ${{ matrix.mkfs }}
+      - name: Chaos
+        if: ${{ !cancelled() }}
+        run: sudo sh os/netbsd/ci/write.sh kernel/nb/netbsd kernel/out/xfs.kmod sets "${SEED}200" chaos 3 ${{ matrix.mkfs }}
+      - name: Crash
+        if: ${{ !cancelled() }}
+        run: sudo sh os/netbsd/ci/write.sh kernel/nb/netbsd kernel/out/xfs.kmod sets "${SEED}300" crash 10 ${{ matrix.mkfs }}
+      - if: failure()
+        run: sudo chmod -R a+rX . && xz -T0 -k t/failed || true
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: write-${{ matrix.branch }}-${{ matrix.name }}
+          path: |
+            console-*.log
+            repair.txt
+            t/err
+            t/out
+            t/repair
+            t/failed.xz
           retention-days: 5

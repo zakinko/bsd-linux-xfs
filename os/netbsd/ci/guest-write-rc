@@ -1,0 +1,70 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Takes the place of /etc/rc in the guest of guest.py, which says on the
+# second disk what to do with the third.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
+(cd /dev && sh MAKEDEV ld0 ld1 ld2 > /dev/null 2>&1)
+mount_ext2fs -o update,rw /dev/ld0d / || echo "T FAIL cannot write to the root"
+mount -t tmpfs tmpfs /var/shm
+sysctl -w ddb.onpanic=0 ddb.tee_msgbuf=1 > /dev/null 2>&1
+echo "T $(uname -v)"
+
+fail() {
+	echo "T FAIL $*"
+}
+
+leave=
+dd if=/dev/rld1d of=/var/shm/job bs=4k count=1 2> /dev/null
+. /var/shm/job
+disk=/dev/ld2d
+
+network() {
+	sysctl -w net.inet.ip.dad_count=0 > /dev/null
+	ifconfig vioif0 inet 10.0.2.15 netmask 255.255.255.0 up ||
+	    fail "no network"
+}
+
+# Take all memory but so many MB, for good.
+ballast() {
+	free=$(vmstat -s | awk '/pages (free|inactive)$/ { n += $1 }
+	    END { print int(n / 256) }')
+	[ "$free" -gt "$1" ] || return
+	dd if=/dev/zero of=/var/shm/ballast bs=1m count=$((free - $1)) \
+	    2> /dev/null || fail "ballast of $((free - $1)) MB"
+	echo "T $free MB were free, $1 MB are left"
+}
+
+modload /xfs.kmod || fail modload
+set -- $job
+what=$1
+shift
+case $what in
+shell)
+	network
+	mount_xfs $disk /mnt || fail mount
+	[ -z "$leave" ] || ballast "$leave"
+	conn 10.0.2.2 $port xfssh /mnt || fail xfssh
+	vmstat -s | grep -E 'pagedaemon|daemon|freetarg' | sed 's/^/T /'
+	umount /mnt || fail umount
+	;;
+recover)
+	mount_xfs $disk /mnt || fail mount
+	umount /mnt || fail umount
+	;;
+sum)
+	network
+	mount_xfs -o ro $disk /mnt || fail mount
+	conn 10.0.2.2 $port manifest /mnt || fail manifest
+	umount /mnt || fail umount
+	;;
+*)
+	. /extra/$what
+	;;
+esac
+modunload xfs || fail modunload
+ps -axsl | grep '[x]fs' && fail "threads left behind"
+vmstat -m | grep -i xfs && fail "pools left behind"
+echo "T end"
+halt -p
