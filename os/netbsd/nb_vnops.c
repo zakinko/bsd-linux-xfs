@@ -244,6 +244,16 @@ nb_timespec(struct nb_time t)
 	return (struct timespec){ .tv_sec = t.sec, .tv_nsec = t.nsec };
 }
 
+#define NB_VFLAGS	(SF_IMMUTABLE | SF_APPEND | UF_NODUMP)
+
+static u_long
+nb_vflags(const struct nb_attr *a)
+{
+
+	return (a->immutable ? SF_IMMUTABLE : 0) |
+	    (a->append ? SF_APPEND : 0) | (a->nodump ? UF_NODUMP : 0);
+}
+
 static int
 nb_vop_getattr(void *v)
 {
@@ -270,14 +280,46 @@ nb_vop_getattr(void *v)
 	va->va_ctime = nb_timespec(a.ctime);
 	va->va_birthtime = nb_timespec(a.btime);
 	va->va_gen = a.gen;
-	va->va_flags = (a.immutable ? SF_IMMUTABLE : 0) |
-	    (a.append ? SF_APPEND : 0) | (a.nodump ? UF_NODUMP : 0);
+	va->va_flags = nb_vflags(&a);
 	va->va_rdev = vp->v_type == VBLK || vp->v_type == VCHR ?
 	    makedev(a.rmajor, a.rminor) : NODEV;
 	va->va_bytes = a.blocks << DEV_BSHIFT;
 	va->va_filerev = a.change;
 	va->va_vaflags = 0;
 	return 0;
+}
+
+/*
+ * As ufs_setattr(), but only for flags that XFS has a place for.  Those that
+ * the owner of a file may set to protect it, such as UF_IMMUTABLE, are not
+ * among them: the ones of XFS are the superuser's.
+ */
+static int
+nb_setattr_flags(struct vnode *vp, u_long flags, kauth_cred_t cred)
+{
+	kauth_action_t action = KAUTH_VNODE_WRITE_FLAGS;
+	struct nb_attr a;
+	bool system;
+	int error;
+
+	if ((flags & ~(u_long)NB_VFLAGS) != 0)
+		return EOPNOTSUPP;
+	error = nb_inode_getattr(VTONB(vp)->ip, &a);
+	if (error)
+		return error;
+	system = ((flags ^ nb_vflags(&a)) & SF_SETTABLE) != 0;
+	if (a.immutable || a.append)
+		action |= KAUTH_VNODE_HAS_SYSFLAGS;
+	if (system)
+		action |= KAUTH_VNODE_WRITE_SYSFLAGS;
+	error = kauth_authorize_vnode(cred, action, vp, NULL,
+	    genfs_can_chflags(vp, cred, a.uid, system));
+	if (error)
+		return error;
+	return nb_inode_setflags(VTONB(vp)->ip,
+	    ((flags & SF_IMMUTABLE) != 0 ? NB_FLAG_IMMUTABLE : 0) |
+	    ((flags & SF_APPEND) != 0 ? NB_FLAG_APPEND : 0) |
+	    ((flags & UF_NODUMP) != 0 ? NB_FLAG_NODUMP : 0));
 }
 
 /* Zero or an error; whether the caller may change what the vattr says. */
@@ -392,8 +434,11 @@ nb_vop_setattr(void *v)
 	what = nb_setattr_parse(va, &a);
 	if (nb_rdonly(vp) && (what != 0 || va->va_flags != (u_long)VNOVAL))
 		return EROFS;
-	if (va->va_flags != (u_long)VNOVAL)
-		return EOPNOTSUPP;
+	if (va->va_flags != (u_long)VNOVAL) {
+		error = nb_setattr_flags(vp, va->va_flags, ap->a_cred);
+		if (error || (va->va_flags & (SF_IMMUTABLE | SF_APPEND)) != 0)
+			return error;
+	}
 
 	error = nb_setattr_check(vp, va, &a, what, ap->a_cred);
 	if (error)

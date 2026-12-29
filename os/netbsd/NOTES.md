@@ -252,7 +252,9 @@ Smaller than a page (sparc64 has 8 KB pages, and 1 KB blocks exist):
 * Unmount: `vflush()`, which detaches all inodes, then `xport_unmount()`, then
   `os_bdev_close()`.
 * sync(2) starts to write and does not wait, like in the other file systems.
-* File flags cannot be changed.  There are no quotas, as
+* File flags: XFS has a place for SF_IMMUTABLE, SF_APPEND and UF_NODUMP.  Any
+  other gives EOPNOTSUPP.  Who may change them is as in `ufs_setattr()`.
+* There are no quotas, as
   `port/config.h` leaves them out.
 
 To use it, `modload ./xfs.kmod` and `mount_xfs /dev/sd0d /mnt`; options that

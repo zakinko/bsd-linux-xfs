@@ -42,7 +42,6 @@ cp /bin/cat $m/cat && chmod 6755 $m/cat && chown 1001:100 $m/cat
 chmod 6755 $m/cat; chmod 6777 $m/cat
 as 1002 "echo x >> $m/cat"
 is "$(stat -f %p $m/cat)" 100777 "set-id bits after a write by another"
-chflags nodump $m/one 2> /dev/null && fail chflags
 
 echo "T names"
 echo 1 > $m/a; ln $m/a $m/b; is "$(stat -f %l $m/a)" 2 links

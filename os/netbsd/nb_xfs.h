@@ -51,6 +51,12 @@ struct nb_attr {
 	bool		 nodump;
 };
 
+/* The flags that nb_inode_setflags() can change. */
+#define NB_FLAG_IMMUTABLE	0x01
+#define NB_FLAG_APPEND		0x02
+#define NB_FLAG_NODUMP		0x04
+#define NB_FLAGS		0x07
+
 /* What nb_inode_setattr() is to change. */
 #define NB_SET_MODE	0x01
 #define NB_SET_UID	0x02
@@ -129,6 +135,7 @@ int	 nb_inode_rename(struct inode *sdir, const char *sname, size_t slen,
 	    struct inode *tdir, const char *tname, size_t tlen);
 int	 nb_inode_setattr(struct inode *, unsigned int what,
 	    const struct nb_attr *);
+int	 nb_inode_setflags(struct inode *, unsigned int flags);
 int	 nb_inode_write(struct inode *, struct os_uio *, int64_t *pos,
 	    size_t len, bool append, bool dsync, bool sync, size_t *done);
 int	 nb_inode_allocate(struct inode *, int64_t pos, int64_t len);

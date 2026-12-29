@@ -352,6 +352,19 @@ int
 nb_inode_write(struct inode *ip, struct os_uio *uio, int64_t *pos, size_t len,
     bool append, bool dsync, bool sync, size_t *done)
 {
+/* Those of NB_FLAGS that are not among flags are cleared. */
+int
+nb_inode_setflags(struct inode *ip, unsigned int flags)
+{
+	const u32 all = FS_XFLAG_IMMUTABLE | FS_XFLAG_APPEND | FS_XFLAG_NODUMP;
+	const u32 set =
+	    ((flags & NB_FLAG_IMMUTABLE) ? FS_XFLAG_IMMUTABLE : 0) |
+	    ((flags & NB_FLAG_APPEND) ? FS_XFLAG_APPEND : 0) |
+	    ((flags & NB_FLAG_NODUMP) ? FS_XFLAG_NODUMP : 0);
+
+	return xport_setflags(ip, set, all & ~set);
+}
+
 	const int flags = (append ? XPORT_IO_APPEND : 0) |
 	    (dsync ? XPORT_IO_DSYNC : 0) | (sync ? XPORT_IO_SYNC : 0);
 	loff_t off = *pos;
