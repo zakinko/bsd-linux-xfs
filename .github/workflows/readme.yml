@@ -49,6 +49,8 @@ jobs:
             sh os/netbsd/ci/readme.sh Unmount
             dmesg | tail -20
             rm -f syssrc.tgz
+            # vnd(4) does not, and rsync would leave it here
+            touch xfs.img
       - name: Look at it on Linux
         run: |
           xfs_repair -n xfs.img
