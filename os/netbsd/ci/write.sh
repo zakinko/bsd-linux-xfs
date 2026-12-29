@@ -78,11 +78,13 @@ rules() {
 	done
 }
 
-# How many pages the page daemon wrote and left; false if one of them is 0.
+# How many pages the page daemon wrote and left; false if that is not enough to
+# tell anything.  With large blocks it is little: once it has met a part of one,
+# the thread of the mount writes the whole file.
 daemon() {
 	awk '{ n[$4] += $5 }
 	    END { print "page daemon: wrote", n["wrote"] + 0, "left", \
-		n["left"] + 0; exit !n["wrote"] || !n["left"] }' daemon.log
+		n["left"] + 0; exit n["wrote"] < 48 || !n["left"] }' daemon.log
 }
 
 # Far more data than memory, by write(2) and by mmap(2).

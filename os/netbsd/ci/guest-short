@@ -4,9 +4,12 @@
 # memory for everything.  They become the same in three ways:
 #
 #	written	with write(2)
-#	over	by mmap(2) over data that is on the disk, which the page daemon
-#		can write itself
-#	sparse	by mmap(2) into a hole, which it has to leave to others
+#	over	by mmap(2) over data that is on the disk
+#	sparse	by mmap(2) into a hole
+#
+# Whoever writes to XFS while memory is short writes back first, so few dirty
+# pages are left for the page daemon.  It gets more of them when it is somebody
+# else who takes the memory.
 
 MB=100
 
@@ -48,8 +51,22 @@ ballast 24
 	requests 2 "store /sparse %d 1048576 %d"
 } | talk
 same
-daemon
 umount /mnt || fail umount
+
+# There are no pages now, so these stay in memory until it is taken away.
 mount_xfs $disk /mnt || fail "second mount"
+MB=8
+requests 0 "store /over %d 1048576 999%d" | talk
+dd if=/dev/zero of=/var/shm/more bs=64k count=$((40 * 16)) 2> /dev/null
+rm /var/shm/more
+{
+	requests 1 "write /written %d 1048576 999%d 0 1048576"
+	requests 2 "store /sparse %d 1048576 999%d"
+} | talk
 same
+daemon
 umount /mnt || fail "second umount"
+
+mount_xfs $disk /mnt || fail "third mount"
+same
+umount /mnt || fail "third umount"
