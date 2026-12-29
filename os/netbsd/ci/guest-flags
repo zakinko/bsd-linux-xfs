@@ -23,9 +23,10 @@ refused() {
 	why=$1
 	shift
 	"$@" > /var/shm/err 2>&1 && { fail "$* worked"; return; }
-	grep -q "$why" /var/shm/err || fail "$*: $(cat /var/shm/err)"
+	grep -Eq "$why" /var/shm/err || fail "$*: $(cat /var/shm/err)"
 }
-denied='not permitted'
+# which sh(1) gives as a number
+denied='not permitted|error 1$'
 
 mount_xfs $disk $m || fail mount
 chmod 1777 $m
@@ -89,7 +90,8 @@ is "$(flags $m/own)" sappnd "flags that are refused"
 
 echo "T lists"
 acl() {
-	getfacl -q "$@" | tr -s ' \n\t' ',' | sed 's/,$//'
+	getfacl -q "$@" | sed 's/[[:space:]]*#.*//' | tr -s '\n' ',' |
+	    sed 's/,$//'
 }
 echo 1 > $m/f; chmod 4640 $m/f; chown 1001 $m/f; chmod 4640 $m/f
 is "$(acl $m/f)" "user::rw-,group::r--,other::---" "the mode as a list"
@@ -100,10 +102,11 @@ is "$(acl $m/f)" \
 is "$(stat -f %p $m/f)" 104660 "the mask is in the mode"
 as 1002 "echo 2 >> $m/f" || fail "the list lets 1002 write"
 chmod 600 $m/f
-is "$(acl $m/f | sed 's/#effective:...,//g')" \
+is "$(acl $m/f)" \
     "user::rw-,user:u1002:rw-,group::r--,mask::---,other::---" "chmod"
 as 1002 "cat $m/f" && fail "chmod 600: 1002"
-setfacl -b $m/f || fail "setfacl -b"
+# Without -n it would put in a mask.
+setfacl -bn $m/f || fail "setfacl -b"
 getextattr -q system trusted.SGI_ACL_FILE $m/f > /dev/null 2>&1 &&
     fail "a list that says no more than the mode is on the disk"
 chmod 600 $m/f
