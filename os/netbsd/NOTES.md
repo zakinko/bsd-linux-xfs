@@ -267,4 +267,6 @@ mount(8) does not know go to XFS.
   random, with `ci/guest.py` in place of xfsrw.  A guest does the system calls.
   Its disk is `ci/nbd.py`, which knows what has been flushed, and loses the rest
   at a power failure.  Linux and xfs_repair look at the result.
+* `ci/guest-short` writes more than there is memory for, so that the page daemon
+  has to write.  Nothing in the scripts of `os/user/tests` makes it do so.
 * `ci/guest-rules` and `ci/guest-errors` are for what is particular to NetBSD.
