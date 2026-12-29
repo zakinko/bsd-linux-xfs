@@ -13,6 +13,7 @@
 
 #include "nb_pages.h"
 
+#include <sys/evcnt.h>
 #include <sys/fstrans.h>
 #include <sys/kthread.h>
 #include <sys/pool.h>
@@ -334,6 +335,9 @@ nb_wb_alloc(struct vnode *vp, struct vm_page **pgs, unsigned int n,
 	return wb;
 }
 
+/* Pages, for vmstat -e.  Nobody but the page daemon counts. */
+static struct evcnt nb_daemon_wrote, nb_daemon_left;
+
 /*
  * The page daemon may not wait for a transaction, which could itself wait for
  * memory.  What it cannot write is left to the mount's thread.
@@ -349,10 +353,13 @@ nb_write_nowait(struct vnode *vp, struct vm_page **pgs, unsigned int n,
 	if (wb != NULL) {
 		nb_pages_protect(vp, pgs, n);
 		error = nb_inode_writeback_nowait(VTONB(vp)->ip, wb);
-		if (error != EAGAIN)
+		if (error != EAGAIN) {
+			nb_daemon_wrote.ev_count += n;
 			return error;
+		}
 		nb_wb_free(wb, again);
 	}
+	nb_daemon_left.ev_count += n;
 	nb_writer_queue(vp);
 	nb_pages_return(vp, pgs, n);
 	return error;
@@ -451,6 +458,7 @@ nb_write_partial(struct vnode *vp, struct vm_page **pgs, unsigned int n)
 		return 0;
 	block = rounddown2(pgs[0]->offset, nb_unit(vp));
 	if (nb_pagedaemon()) {
+		nb_daemon_left.ev_count += n;
 		nb_writer_queue(vp);
 		nb_pages_return(vp, pgs, n);
 		return EAGAIN;
@@ -744,6 +752,10 @@ nb_pages_init(void)
 	pool_init(&nb_wb_pool, sizeof(struct nb_wb), 0, 0, 0, "xfswb", NULL,
 	    IPL_BIO);
 	pool_setlowat(&nb_wb_pool, NB_WB_RESERVE);
+	evcnt_attach_dynamic(&nb_daemon_wrote, EVCNT_TYPE_MISC, NULL, "xfs",
+	    "page daemon wrote");
+	evcnt_attach_dynamic(&nb_daemon_left, EVCNT_TYPE_MISC, NULL, "xfs",
+	    "page daemon left");
 	while ((nb_zero_page = uvm_pagealloc(NULL, 0, NULL,
 	    UVM_PGA_ZERO)) == NULL)
 		nb_memory_wait();
@@ -754,5 +766,7 @@ nb_pages_fini(void)
 {
 
 	uvm_pagefree(nb_zero_page);
+	evcnt_detach(&nb_daemon_left);
+	evcnt_detach(&nb_daemon_wrote);
 	pool_destroy(&nb_wb_pool);
 }
