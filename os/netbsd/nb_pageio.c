@@ -238,7 +238,10 @@ nb_pages_return(struct vnode *vp, struct vm_page **pgs, unsigned int n)
 	uvm_aio_aiodone_pages(pgs, n, true, ENOMEM);
 }
 
-/* Once the pages are not busy any more, the vnode may be gone. */
+/*
+ * This comes last: genfs and nb_output_wait() take it that the pages have been
+ * let go of, or freed, by then.  Nothing here may touch the vnode after it.
+ */
 static void
 nb_output_done(struct vnode *vp)
 {
@@ -247,6 +250,17 @@ nb_output_done(struct vnode *vp)
 	KASSERT(vp->v_numoutput > 0);
 	if (--vp->v_numoutput == 0)
 		cv_broadcast(&vp->v_cv);
+	mutex_exit(vp->v_interlock);
+}
+
+/* Until nobody who writes pages has anything more to do with the vnode. */
+void
+nb_output_wait(struct vnode *vp)
+{
+
+	mutex_enter(vp->v_interlock);
+	while (vp->v_numoutput != 0)
+		cv_wait(&vp->v_cv, vp->v_interlock);
 	mutex_exit(vp->v_interlock);
 }
 
@@ -260,8 +274,19 @@ nb_wb_free(struct nb_wb *wb, struct vm_page **pgs)
 	for (i = 0; i < wb->npages; i++)
 		pgs[i] = uvm_pageratop(kva + ptoa(i));
 	uvm_pagermapout(kva, wb->nmapped);
-	nb_output_done(wb->vp);
 	pool_put(&nb_wb_pool, wb);
+}
+
+/* So that tests meet a vnode that is reclaimed while its pages are let go. */
+static void
+nb_wb_dawdle(void)
+{
+#ifdef XPORT_DEBUG
+	static volatile unsigned int n;
+
+	if (atomic_inc_uint_nv(&n) % 8 == 0)
+		DELAY(300);
+#endif
 }
 
 /*
@@ -272,12 +297,16 @@ static void
 nb_wb_done(struct nb_wb *wb, int error)
 {
 	const unsigned int n = wb->npages;
+	struct vnode *vp = wb->vp;
 	struct vm_page *pgs[NB_CLUSTER_MAX];
 
 	if (error)
-		nb_error_set(wb->vp, error);
+		nb_error_set(vp, error);
 	nb_wb_free(wb, pgs);
+	nb_wb_dawdle();
 	uvm_aio_aiodone_pages(pgs, n, true, 0);
+	nb_wb_dawdle();
+	nb_output_done(vp);
 }
 
 /*
@@ -362,6 +391,8 @@ nb_write_nowait(struct vnode *vp, struct vm_page **pgs, unsigned int n,
 	nb_daemon_left.ev_count += n;
 	nb_writer_queue(vp);
 	nb_pages_return(vp, pgs, n);
+	if (wb != NULL)
+		nb_output_done(vp);
 	return error;
 }
 

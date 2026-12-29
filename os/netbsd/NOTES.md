@@ -126,8 +126,11 @@ processes.  Every MB the data before it begins to be written back.
 `nb_gop_write()`, which hands them to `xport_writeback()`.  Before that it marks
 them read-only and clean, because the reservation is used up.  When XFS is done
 with all of the blocks, and with the transaction that follows if there is one,
-`nb_wb_done()` lowers `v_numoutput` and then lets go of the pages.  After that
-the vnode may be gone.
+`nb_wb_done()` lets go of the pages and then lowers `v_numoutput`, in the order
+of `uvm_aio_aiodone()`.  The other way round `genfs_putpages()`, which waits for
+`v_numoutput`, tells `vcache_reclaim()` that the vnode has no more pages before
+they are freed.  Once they are, somebody else may reclaim the vnode, so
+`nb_vop_reclaim()` waits for `v_numoutput` as well.
 
 `uvm_aio_aiodone_pages()` (`uvm/uvm_pager.c`) makes a page dirty again for
 ENOMEM only, and nobody keeps other errors.  Ours stay in the node for the next
