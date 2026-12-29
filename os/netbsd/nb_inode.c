@@ -10,6 +10,7 @@
 
 #include <asm/byteorder.h>
 #include <linux/errno.h>
+#include <linux/falloc.h>
 #include <linux/kdev_t.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
@@ -24,14 +25,16 @@
  */
 int
 nb_super_mount(struct os_bdev *bdev, struct os_mount *mnt,
-    const char *options, uint64_t dev, struct super_block **sbp)
+    const char *options, uint64_t dev, bool readonly, bool noatime,
+    struct super_block **sbp)
 {
 	const struct xport_mount_args args = {
 		.bdev		= bdev,
 		.mnt		= mnt,
 		.options	= options,
 		.dev		= dev,
-		.readonly	= true
+		.readonly	= readonly,
+		.noatime	= noatime
 	};
 
 	return xport_mount(&args, sbp);
@@ -66,6 +69,12 @@ nb_super_rootino(struct super_block *sb)
  * Inodes
  */
 void
+nb_inode_hold(struct inode *ip)
+{
+	ihold(ip);
+}
+
+void
 nb_inode_rele(struct inode *ip)
 {
 	iput(ip);
@@ -83,7 +92,7 @@ time_out(struct timespec64 ts)
 	return (struct nb_time){ .sec = ts.tv_sec, .nsec = ts.tv_nsec };
 }
 
-/* Those that do not change as long as the inode is in use. */
+/* What is at hand without asking XFS. */
 void
 nb_inode_attr(struct inode *ip, struct nb_attr *a)
 {
@@ -91,6 +100,9 @@ nb_inode_attr(struct inode *ip, struct nb_attr *a)
 	a->ino = ip->i_ino;
 	a->size = i_size_read(ip);
 	a->mode = ip->i_mode;
+	a->nlink = ip->i_nlink;
+	a->uid = i_uid_read(ip);
+	a->gid = i_gid_read(ip);
 	a->rmajor = MAJOR(ip->i_rdev);
 	a->rminor = MINOR(ip->i_rdev);
 	a->gen = ip->i_generation;
@@ -118,6 +130,9 @@ nb_inode_getattr(struct inode *ip, struct nb_attr *a)
 	a->uid = st.uid.val;
 	a->gid = st.gid.val;
 	a->blksize = st.blksize;
+	a->immutable = (st.attributes & STATX_ATTR_IMMUTABLE) != 0;
+	a->append = (st.attributes & STATX_ATTR_APPEND) != 0;
+	a->nodump = (st.attributes & STATX_ATTR_NODUMP) != 0;
 	return 0;
 }
 
@@ -178,7 +193,11 @@ nb_inode_readdir(struct inode *ip, uint64_t *pos, nb_dirent_fn *fn, void *arg)
  * What Linux keeps in this attribute: a count, and then for each entry a tag,
  * an id, permissions and padding, all big endian.
  */
-#define NB_ACL_NAME	"trusted.SGI_ACL_FILE"
+static const char *
+acl_name(bool dflt)
+{
+	return dflt ? "trusted.SGI_ACL_DEFAULT" : "trusted.SGI_ACL_FILE";
+}
 
 struct disk_ace {
 	__be32	tag;
@@ -212,17 +231,21 @@ acl_decode(const struct disk_acl *d, size_t len, struct nb_ace *a,
 	return 0;
 }
 
-/* A file without a list has zero entries. */
+/*
+ * A file without a list has zero entries.  dflt is for the list that the files
+ * made in a directory get.
+ */
 int
-nb_inode_acl(struct inode *ip, struct nb_ace *a, unsigned int max,
+nb_inode_acl(struct inode *ip, bool dflt, struct nb_ace *a, unsigned int max,
     unsigned int *countp)
 {
+	const char *name = acl_name(dflt);
 	struct disk_acl *d;
 	size_t len = 0;
 	int error;
 
 	*countp = 0;
-	error = xport_getxattr(ip, NB_ACL_NAME, NULL, &len);
+	error = xport_getxattr(ip, name, NULL, &len);
 	if (error == XPORT_OS_ENOATTR)
 		return 0;
 	if (error != 0)
@@ -230,11 +253,164 @@ nb_inode_acl(struct inode *ip, struct nb_ace *a, unsigned int max,
 	d = kmalloc(len + 1, GFP_KERNEL);
 	if (d == NULL)
 		return ENOMEM;
-	error = xport_getxattr(ip, NB_ACL_NAME, d, &len);
+	error = xport_getxattr(ip, name, d, &len);
 	if (error == 0)
 		error = acl_decode(d, len, a, max, countp);
 	kfree(d);
 	return error;
+}
+
+/* XFS leaves the list alone when the mode changes; the caller sees to both. */
+int
+nb_inode_set_acl(struct inode *ip, bool dflt, const struct nb_ace *a,
+    unsigned int count)
+{
+	const size_t len = sizeof(struct disk_acl) +
+	    count * sizeof(struct disk_ace);
+	struct disk_acl *d;
+	unsigned int i;
+	int error;
+
+	d = kzalloc(len, GFP_KERNEL);
+	if (d == NULL)
+		return ENOMEM;
+	d->count = cpu_to_be32(count);
+	for (i = 0; i < count; i++) {
+		d->ace[i].tag = cpu_to_be32(a[i].tag);
+		d->ace[i].id = cpu_to_be32(a[i].id);
+		d->ace[i].perm = cpu_to_be16(a[i].perm);
+	}
+	error = xport_setxattr(ip, acl_name(dflt), d, len, 0);
+	kfree(d);
+	return error;
+}
+
+/*
+ * Changes
+ */
+int
+nb_inode_create(struct inode *dir, const char *name, size_t len,
+    uint32_t mode, uint32_t rmajor, uint32_t rminor, struct inode **ipp)
+{
+	const dev_t rdev = MKDEV(rmajor, rminor);
+
+	if (MAJOR(rdev) != rmajor || MINOR(rdev) != rminor)
+		return EINVAL;
+	return xport_create(dir, name, len, mode, rdev, ipp);
+}
+
+int
+nb_inode_rename(struct inode *sdir, const char *sname, size_t slen,
+    struct inode *tdir, const char *tname, size_t tlen)
+{
+	return xport_rename(sdir, sname, slen, tdir, tname, tlen, 0);
+}
+
+static struct timespec64
+time_in(struct nb_time t)
+{
+	return (struct timespec64){ .tv_sec = t.sec, .tv_nsec = t.nsec };
+}
+
+int
+nb_inode_setattr(struct inode *ip, unsigned int what, const struct nb_attr *a)
+{
+	struct iattr ia;
+
+	memset(&ia, 0, sizeof(ia));
+	if (what & NB_SET_MODE) {
+		ia.ia_valid |= ATTR_MODE;
+		ia.ia_mode = (ip->i_mode & S_IFMT) | (a->mode & ~S_IFMT);
+	}
+	if (what & NB_SET_UID) {
+		ia.ia_valid |= ATTR_UID;
+		ia.ia_vfsuid.val = a->uid;
+	}
+	if (what & NB_SET_GID) {
+		ia.ia_valid |= ATTR_GID;
+		ia.ia_vfsgid.val = a->gid;
+	}
+	if (what & NB_SET_SIZE) {
+		ia.ia_valid |= ATTR_SIZE;
+		ia.ia_size = a->size;
+	}
+	if (what & NB_SET_ATIME) {
+		ia.ia_valid |= ATTR_ATIME | ATTR_ATIME_SET;
+		ia.ia_atime = time_in(a->atime);
+	}
+	if (what & NB_SET_MTIME) {
+		ia.ia_valid |= ATTR_MTIME | ATTR_MTIME_SET;
+		ia.ia_mtime = time_in(a->mtime);
+	}
+	return xport_setattr(ip, &ia);
+}
+
+/*
+ * Data
+ */
+int
+nb_inode_write(struct inode *ip, struct os_uio *uio, int64_t *pos, size_t len,
+    bool append, bool dsync, bool sync, size_t *done)
+{
+	const int flags = (append ? XPORT_IO_APPEND : 0) |
+	    (dsync ? XPORT_IO_DSYNC : 0) | (sync ? XPORT_IO_SYNC : 0);
+	loff_t off = *pos;
+	int error;
+
+	error = xport_write(ip, uio, &off, len, flags, done);
+	*pos = off;
+	return error;
+}
+
+int
+nb_inode_allocate(struct inode *ip, int64_t pos, int64_t len)
+{
+	return xport_fallocate(ip, FALLOC_FL_ALLOCATE_RANGE, pos, len);
+}
+
+int
+nb_inode_punch(struct inode *ip, int64_t pos, int64_t len)
+{
+	return xport_fallocate(ip,
+	    FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, pos, len);
+}
+
+static_assert(sizeof(struct xport_wb) <= sizeof(((struct nb_wb *)0)->port));
+
+static void
+wb_done(struct xport_wb *wb, int error)
+{
+	struct nb_wb *w = wb->arg;
+
+	(*w->done)(w, error);
+}
+
+static struct xport_wb *
+wb_init(struct nb_wb *w)
+{
+	struct xport_wb *wb = (struct xport_wb *)w->port;
+
+	memset(wb, 0, sizeof(*wb));
+	wb->pos = w->pos;
+	wb->len = w->len;
+	wb->data = w->data;
+	wb->done = wb_done;
+	wb->arg = w;
+	return wb;
+}
+
+int
+nb_inode_writeback(struct inode *ip, struct nb_wb *w)
+{
+	struct xport_wb *wb = wb_init(w);
+
+	return xport_writeback(ip, &wb, 1);
+}
+
+int
+nb_inode_writeback_nowait(struct inode *ip, struct nb_wb *w)
+{
+	return xport_writeback_nowait(ip, wb_init(w));
 }
 
 /* What xport_readlink() gave. */

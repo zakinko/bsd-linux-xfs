@@ -46,7 +46,19 @@ struct nb_attr {
 	uint32_t	 rminor;
 	uint32_t	 blksize;
 	uint32_t	 gen;
+	bool		 immutable;	/* from nb_inode_getattr() only */
+	bool		 append;
+	bool		 nodump;
 };
+
+/* What nb_inode_setattr() is to change. */
+#define NB_SET_MODE	0x01
+#define NB_SET_UID	0x02
+#define NB_SET_GID	0x04
+#define NB_SET_SIZE	0x08
+#define NB_SET_ATIME	0x10
+#define NB_SET_MTIME	0x20
+
 
 struct nb_space {
 	uint64_t	 blocks;
@@ -71,16 +83,34 @@ struct nb_ace {
 	uint32_t	 perm;
 };
 
+/*
+ * Pages on their way to the disk: struct xport_wb, with room for what port/
+ * keeps in it.  done is told as xport_writeback() says.
+ */
+struct nb_wb {
+	uint64_t	 pos;
+	size_t		 len;
+	void		*data;
+	void		(*done)(struct nb_wb *, int error);
+	uint64_t	 port[8];
+
+	/* for the caller */
+	struct vnode	*vp;
+	unsigned int	 npages;	/* of the file */
+	unsigned int	 nmapped;	/* and those past its end */
+};
+
 /* Says whether there was room.  pos is where this entry is. */
 typedef bool nb_dirent_fn(void *arg, const char *name, size_t len,
     uint64_t pos, uint64_t ino, unsigned int type);
 
 /* nb_inode.c */
 int	 nb_super_mount(struct os_bdev *, struct os_mount *, const char *options,
-	    uint64_t dev, struct super_block **);
+	    uint64_t dev, bool readonly, bool noatime, struct super_block **);
 int	 nb_super_space(struct super_block *, struct nb_space *);
 uint64_t nb_super_rootino(struct super_block *);
 
+void	 nb_inode_hold(struct inode *);
 void	 nb_inode_rele(struct inode *);
 uint64_t nb_inode_ino(struct inode *);
 void	 nb_inode_attr(struct inode *, struct nb_attr *);
@@ -89,21 +119,59 @@ int	 nb_inode_map(struct inode *, uint64_t pos, uint64_t len,
 	    struct nb_map *);
 int	 nb_inode_readdir(struct inode *, uint64_t *pos, nb_dirent_fn *,
 	    void *arg);
-int	 nb_inode_acl(struct inode *, struct nb_ace *, unsigned int max,
-	    unsigned int *countp);
+int	 nb_inode_acl(struct inode *, bool dflt, struct nb_ace *,
+	    unsigned int max, unsigned int *countp);
+int	 nb_inode_set_acl(struct inode *, bool dflt, const struct nb_ace *,
+	    unsigned int count);
+int	 nb_inode_create(struct inode *dir, const char *name, size_t len,
+	    uint32_t mode, uint32_t rmajor, uint32_t rminor, struct inode **);
+int	 nb_inode_rename(struct inode *sdir, const char *sname, size_t slen,
+	    struct inode *tdir, const char *tname, size_t tlen);
+int	 nb_inode_setattr(struct inode *, unsigned int what,
+	    const struct nb_attr *);
+int	 nb_inode_write(struct inode *, struct os_uio *, int64_t *pos,
+	    size_t len, bool append, bool dsync, bool sync, size_t *done);
+int	 nb_inode_allocate(struct inode *, int64_t pos, int64_t len);
+int	 nb_inode_punch(struct inode *, int64_t pos, int64_t len);
+int	 nb_inode_writeback(struct inode *, struct nb_wb *);
+int	 nb_inode_writeback_nowait(struct inode *, struct nb_wb *);
 void	 nb_inode_free(char *);
 
 /* port/xport.h; nb_inode.c includes both, which checks these. */
+int	 xport_remount(struct super_block *, const char *options,
+	    bool readonly);
 void	 xport_unmount(struct super_block *);
+int	 xport_sync(struct super_block *);
+bool	 xport_nocase(struct super_block *);
 int	 xport_iget(struct super_block *, uint64_t ino, struct inode **);
 int	 xport_inode_attach(struct inode *, struct os_vnode *);
 void	 xport_inode_detach(struct inode *);
 bool	 xport_inode_dontcache(const struct inode *);
+void	 xport_inode_open_write(struct inode *);
+void	 xport_inode_close_write(struct inode *);
+void	 xport_release(struct inode *, bool written);
 int	 xport_lookup(struct inode *dir, const char *name, size_t len,
 	    struct inode **);
+int	 xport_symlink(struct inode *dir, const char *name, size_t len,
+	    const char *target, struct inode **);
+int	 xport_link(struct inode *dir, const char *name, size_t len,
+	    struct inode *);
+int	 xport_remove(struct inode *dir, const char *name, size_t len,
+	    bool isdir);
 int	 xport_readlink(struct inode *, char **);
 int	 xport_getxattr(struct inode *, const char *name, void *buf,
 	    size_t *size);
 int	 xport_listxattr(struct inode *, char *buf, size_t *size);
+int	 xport_setxattr(struct inode *, const char *name, const void *value,
+	    size_t size, int flags);
+int	 xport_read(struct inode *, struct os_uio *, int64_t *pos, size_t len,
+	    size_t *done);
+void	 xport_size_raise(struct inode *, int64_t size);
+void	 xport_read_fault_enter(struct inode *);
+void	 xport_read_fault_exit(struct inode *);
+int	 xport_write_fault(struct inode *, int64_t pos, size_t len,
+	    int (*ready)(void *arg), void *arg);
+int	 xport_fsync(struct inode *, int64_t start, int64_t end,
+	    bool dataonly);
 
 #endif /* _OS_NETBSD_NB_XFS_H_ */

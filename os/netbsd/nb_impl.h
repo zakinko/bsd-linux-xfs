@@ -13,6 +13,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/condvar.h>
+#include <sys/kauth.h>
 #include <sys/kernel.h>
 #include <sys/lwp.h>
 #include <sys/mutex.h>
@@ -46,6 +47,8 @@ void	 nb_mem_trim(void);
 
 int	 nb_thread_init(void);
 void	 nb_thread_fini(void);
+kauth_cred_t *nb_thread_cred(void);
+bool	 nb_pagedaemon(void);	/* is the thread that? */
 
 int	 nb_rcu_init(void);
 void	 nb_rcu_fini(void);

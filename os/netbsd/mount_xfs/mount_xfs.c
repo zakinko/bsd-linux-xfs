@@ -4,7 +4,7 @@
  */
 
 /*
- * mount_xfs -o ro[,option...] special node
+ * mount_xfs [-o option[,option...]] special node
  *
  * Options that mount(8) does not know are given to XFS as they are.
  */
@@ -24,7 +24,10 @@
 
 static const struct mntopt mopts[] = {
 	MOPT_STDOPTS,
+	MOPT_FORCE,
 	MOPT_GETARGS,
+	MOPT_SYNC,
+	MOPT_UPDATE,
 	MOPT_NULL
 };
 
@@ -34,7 +37,7 @@ __dead static void
 usage(void)
 {
 
-	fprintf(stderr, "usage: %s -o ro[,option...] special node\n",
+	fprintf(stderr, "usage: %s [-o option[,option...]] special node\n",
 	    getprogname());
 	exit(1);
 }
@@ -99,11 +102,7 @@ main(int argc, char *argv[])
 	memset(&args, 0, sizeof(args));
 	args.fspec = special;
 	args.options = xfsopts[0] != '\0' ? xfsopts : NULL;
-	if (mount(MOUNT_XFS, node, flags, &args, sizeof(args)) == -1) {
-		if (errno == EROFS && (flags & MNT_RDONLY) == 0)
-			errx(1, "%s on %s: can only be mounted with -o ro",
-			    special, node);
+	if (mount(MOUNT_XFS, node, flags, &args, sizeof(args)) == -1)
 		err(1, "%s on %s", special, node);
-	}
 	return 0;
 }

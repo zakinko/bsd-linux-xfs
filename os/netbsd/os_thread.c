@@ -25,12 +25,17 @@
 #define uvm_lwp_is_pagedaemon(l)	((l) == uvm.pagedaemon_lwp)
 #endif
 
+struct nb_tls {
+	struct os_tls	 tls;
+	kauth_cred_t	 cred;		/* see nb_cred_enter() */
+};
+
 static specificdata_key_t nb_tls_key;
 
 /*
  * The page daemon cannot wait for memory, so its words are here.
  */
-static struct os_tls nb_tls_pagedaemon;
+static struct nb_tls nb_tls_pagedaemon;
 
 static void
 nb_tls_done(struct os_tls *tls)
@@ -43,10 +48,10 @@ nb_tls_done(struct os_tls *tls)
 static void
 nb_tls_free(void *p)
 {
-	struct os_tls *tls = p;
+	struct nb_tls *t = p;
 
-	nb_tls_done(tls);
-	kmem_free(tls, sizeof(*tls));
+	nb_tls_done(&t->tls);
+	kmem_free(t, sizeof(*t));
 }
 
 int
@@ -63,26 +68,40 @@ nb_thread_fini(void)
 {
 
 	lwp_specific_key_delete(nb_tls_key);
-	nb_tls_done(&nb_tls_pagedaemon);
+	nb_tls_done(&nb_tls_pagedaemon.tls);
+}
+
+static struct nb_tls *
+nb_tls_get(void)
+{
+	struct nb_tls *t;
+
+	KASSERT(!cpu_intr_p());
+	KASSERT(!cpu_softintr_p());
+
+	t = lwp_getspecific(nb_tls_key);
+	if (__predict_true(t != NULL))
+		return t;
+	if (nb_pagedaemon())
+		return &nb_tls_pagedaemon;
+
+	t = kmem_zalloc(sizeof(*t), KM_SLEEP);
+	lwp_setspecific(nb_tls_key, t);
+	return t;
 }
 
 struct os_tls *
 os_thread_local(void)
 {
-	struct os_tls *tls;
 
-	KASSERT(!cpu_intr_p());
-	KASSERT(!cpu_softintr_p());
+	return &nb_tls_get()->tls;
+}
 
-	tls = lwp_getspecific(nb_tls_key);
-	if (__predict_true(tls != NULL))
-		return tls;
-	if (uvm_lwp_is_pagedaemon(curlwp))
-		return &nb_tls_pagedaemon;
+kauth_cred_t *
+nb_thread_cred(void)
+{
 
-	tls = kmem_zalloc(sizeof(*tls), KM_SLEEP);
-	lwp_setspecific(nb_tls_key, tls);
-	return tls;
+	return &nb_tls_get()->cred;
 }
 
 static void
@@ -129,10 +148,17 @@ os_thread_self(void)
 }
 
 bool
+nb_pagedaemon(void)
+{
+
+	return uvm_lwp_is_pagedaemon(curlwp);
+}
+
+bool
 os_thread_is_reclaim(void)
 {
 
-	return uvm_lwp_is_pagedaemon(curlwp) || nb_reclaim_self();
+	return nb_pagedaemon() || nb_reclaim_self();
 }
 
 /*

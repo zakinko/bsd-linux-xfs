@@ -19,7 +19,8 @@ KMOD=		xfs
 SRCS=		nb_module.c
 SRCS+=		os_block.c os_mem.c os_misc.c os_rcu.c os_reclaim.c
 SRCS+=		os_sync.c os_thread.c os_vfs.c
-SRCS+=		nb_inode.c nb_vfsops.c nb_vnops.c
+SRCS+=		nb_inode.c nb_vfsops.c nb_vnops.c nb_names.c nb_rename.c
+SRCS+=		nb_acl.c nb_pages.c nb_pageio.c
 
 # All of port/, and the files of xfs/ that port/files.mk lists.
 .include "${XPORT}/port/files.mk"

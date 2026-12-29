@@ -4,137 +4,109 @@
  */
 
 /*
- * The caller's identity, and cached data.
- *
- * All mounts are read-only for now, so no page is ever dirty and no file
- * changes its size; see NOTES.md for what it takes to have more.
+ * The caller's identity, and all files of a mount.  nb_pages.c has their data.
  */
 
 #include <sys/cdefs.h>
 
-#include "nb_impl.h"
+#include "nb_pages.h"
 
 #include <sys/kauth.h>
-#include <sys/vnode.h>
 
-#include <uvm/uvm_extern.h>
+/*
+ * Files
+ */
 
-/* What nb_vfsops.c gave to xport_inode_attach(). */
-static inline struct vnode *
-nb_vnode(struct os_vnode *vn)
+/* v_interlock is held. */
+static bool
+nb_sync_selector(void *arg, struct vnode *vp)
 {
 
-	return (struct vnode *)vn;
+	KASSERT(mutex_owned(vp->v_interlock));
+	return vp->v_type == VREG && VTONB(vp) != NULL &&
+	    os_vn_dirty((struct os_vnode *)vp);
 }
 
-int
-os_vn_sync(struct os_vnode *vn, int64_t start, int64_t end)
+/* An error stays with the file: whoever calls fsync(2) wants to know it. */
+static int
+nb_sync_file(struct vnode *vp)
 {
+	const int before = VTONB(vp)->error;
+	int error;
 
-	return 0;
+	error = nb_putpages(vp, 0, 0, PGO_CLEANIT | PGO_SYNCIO);
+	return error == 0 && before == 0 ? VTONB(vp)->error : error;
 }
 
-void
-os_vn_discard(struct os_vnode *vn, int64_t start, int64_t end)
-{
-
-	panic("%s: read-only file system", __func__);
-}
-
-int
-os_vn_invalidate(struct os_vnode *vn, int64_t start, int64_t end)
-{
-	struct vnode *vp = nb_vnode(vn);
-
-	/* This unlocks it. */
-	rw_enter(vp->v_uobj.vmobjlock, RW_WRITER);
-	return VOP_PUTPAGES(vp, trunc_page(start),
-	    end == OS_VN_EOF ? 0 : round_page(end),
-	    PGO_CLEANIT | PGO_FREE | PGO_SYNCIO);
-}
-
-void
-os_vn_setsize(struct os_vnode *vn, int64_t size)
-{
-
-	panic("%s: read-only file system", __func__);
-}
-
-int
-os_vn_read(struct os_vnode *vn, struct os_uio *uio, int64_t pos, size_t len,
-    size_t *done)
-{
-
-	/* nb_vnops.c reads through ubc_uiomove() and has no use for this. */
-	panic("%s: not used", __func__);
-}
-
-int
-os_vn_write(struct os_vnode *vn, struct os_uio *uio, int64_t pos, size_t len,
-    size_t *done)
-{
-
-	panic("%s: read-only file system", __func__);
-}
-
-int
-os_vn_zero(struct os_vnode *vn, int64_t start, int64_t end)
-{
-
-	panic("%s: read-only file system", __func__);
-}
-
-int
-os_vn_redirty(struct os_vnode *vn, int64_t start, int64_t end)
-{
-
-	panic("%s: read-only file system", __func__);
-}
-
-bool
-os_vn_next_dirty(struct os_vnode *vn, int64_t *start, int64_t *end)
-{
-
-	return false;
-}
-
-void
-os_vn_flush(struct os_vnode *vn)
-{
-}
-
-bool
-os_vn_dirty(struct os_vnode *vn)
-{
-
-	return false;
-}
-
+/*
+ * XFS calls this with a file locked, when it is out of space, so no vnode lock
+ * can be waited for.
+ */
 int
 os_mount_sync_data(struct os_mount *m)
 {
+	struct vnode_iterator *it;
+	struct vnode *vp;
+	int error = 0, verror;
 
-	return 0;
+	vfs_vnode_iterator_init(m->mp, &it);
+	while ((vp = vfs_vnode_iterator_next(it, nb_sync_selector,
+	    NULL)) != NULL) {
+		verror = nb_sync_file(vp);
+		if (error == 0)
+			error = verror;
+		vrele_async(vp);
+	}
+	vfs_vnode_iterator_destroy(it);
+	return error;
+}
+
+/*
+ * The caller.  A file server acts for others: what it is told of them is in
+ * the arguments of a vnode operation, and is kept with the thread meanwhile.
+ */
+kauth_cred_t
+nb_cred_enter(kauth_cred_t cred)
+{
+	kauth_cred_t *p = nb_thread_cred(), old = *p;
+
+	*p = cred;
+	return old;
+}
+
+void
+nb_cred_exit(kauth_cred_t old)
+{
+
+	*nb_thread_cred() = old;
+}
+
+static kauth_cred_t
+nb_cred(void)
+{
+	kauth_cred_t cred = *nb_thread_cred();
+
+	return cred != NULL ? cred : kauth_cred_get();
 }
 
 uint32_t
 os_cred_uid(void)
 {
 
-	return kauth_cred_geteuid(kauth_cred_get());
+	return kauth_cred_geteuid(nb_cred());
 }
 
 uint32_t
 os_cred_gid(void)
 {
 
-	return kauth_cred_getegid(kauth_cred_get());
+	return kauth_cred_getegid(nb_cred());
 }
 
 bool
 os_cred_in_group(uint32_t gid)
 {
-	const kauth_cred_t cred = kauth_cred_get();
+	const kauth_cred_t cred = nb_cred();
 	int member = 0;
 
 	if (gid == kauth_cred_getegid(cred))
@@ -144,13 +116,13 @@ os_cred_in_group(uint32_t gid)
 
 /*
  * Reserved space has an action of its own, which FFS uses as well.  For the
- * others kauth wants to know the vnode, so the vnode operations will have to
- * ask it, and what is left here is whether this is the superuser.
+ * others kauth wants to know the vnode, so the vnode operations ask it, and
+ * what is left here is whether this is the superuser.
  */
 bool
 os_cred_has(enum os_priv p)
 {
-	const kauth_cred_t cred = kauth_cred_get();
+	const kauth_cred_t cred = nb_cred();
 
 	if (p == OS_PRIV_RESOURCE)
 		return kauth_authorize_system(cred,

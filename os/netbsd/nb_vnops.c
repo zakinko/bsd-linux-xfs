@@ -4,20 +4,25 @@
  */
 
 /*
- * Vnode operations, for reading only.  See NOTES.md.
+ * Vnode operations on files.  Those on names are in nb_names.c, and those on
+ * pages in nb_pageio.c.  See NOTES.md.
  */
 
 #include <sys/cdefs.h>
 
 #include "nb_node.h"
 
+#include <sys/atomic.h>
 #include <sys/buf.h>
 #include <sys/dirent.h>
 #include <sys/extattr.h>
+#include <sys/fcntl.h>
 #include <sys/kauth.h>
 #include <sys/kmem.h>
 #include <sys/malloc.h>
 #include <sys/namei.h>
+#include <sys/resourcevar.h>
+#include <sys/signalvar.h>
 #include <sys/stat.h>
 #include <sys/unistd.h>
 
@@ -26,63 +31,11 @@
 
 #include <uvm/uvm_extern.h>
 
+#define NB_XATTR_MAX	(64 * 1024)	/* of one value, as for Linux */
+
 /*
- * Names
+ * Reading directories and links
  */
-
-/* The caller has looked for "." and in the name cache. */
-static int
-nb_find(struct vnode *dvp, struct componentname *cnp, struct vnode **vpp)
-{
-	struct inode *ip;
-	uint64_t ino;
-	int error;
-
-	error = xport_lookup(VTONB(dvp)->ip, cnp->cn_nameptr, cnp->cn_namelen,
-	    &ip);
-	if (error)
-		return error;
-	/* While we have this one the number does not get another meaning. */
-	ino = nb_inode_ino(ip);
-	error = vcache_get(dvp->v_mount, &ino, sizeof(ino), vpp);
-	nb_inode_rele(ip);
-	return error;
-}
-
-static int
-nb_vop_lookup(void *v)
-{
-	struct vop_lookup_v2_args *ap = v;
-	struct vnode *dvp = ap->a_dvp;
-	struct componentname *cnp = ap->a_cnp;
-	const bool last = (cnp->cn_flags & ISLASTCN) != 0;
-	int error;
-
-	*ap->a_vpp = NULL;
-	error = VOP_ACCESS(dvp, VEXEC, cnp->cn_cred);
-	if (error)
-		return error;
-	if (last && (cnp->cn_nameiop == DELETE || cnp->cn_nameiop == RENAME))
-		return EROFS;
-
-	if (cnp->cn_namelen == 1 && cnp->cn_nameptr[0] == '.') {
-		vref(dvp);
-		*ap->a_vpp = dvp;
-		return 0;
-	}
-	if (cache_lookup(dvp, cnp->cn_nameptr, cnp->cn_namelen,
-	    cnp->cn_nameiop, cnp->cn_flags, NULL, ap->a_vpp))
-		error = *ap->a_vpp == NULL ? ENOENT : 0;
-	else {
-		error = nb_find(dvp, cnp, ap->a_vpp);
-		if (error == 0 || error == ENOENT)
-			cache_enter(dvp, *ap->a_vpp, cnp->cn_nameptr,
-			    cnp->cn_namelen, cnp->cn_flags);
-	}
-	if (error == ENOENT && last && cnp->cn_nameiop == CREATE)
-		error = EROFS;
-	return error;
-}
 
 /* Entries on their way to the caller of readdir. */
 struct nb_dirbuf {
@@ -201,58 +154,6 @@ nb_vop_readlink(void *v)
  * Who may do what
  */
 
-/*
- * A file whose list cannot be read or does not make sense is nobody's but the
- * superuser's: mode bits alone would let in people whom the list keeps out.
- */
-static int
-nb_acl_read(struct nb_node *n)
-{
-	struct nb_ace *ace;
-	struct acl *acl;
-	unsigned int count, i;
-	int error;
-
-	ace = kmem_alloc(ACL_MAX_ENTRIES * sizeof(*ace), KM_SLEEP);
-	error = nb_inode_acl(n->ip, ace, ACL_MAX_ENTRIES, &count);
-	if (error || count == 0)
-		goto out;
-	acl = acl_alloc(M_WAITOK | M_ZERO);
-	acl->acl_maxcnt = ACL_MAX_ENTRIES;
-	acl->acl_cnt = count;
-	for (i = 0; i < count; i++) {
-		acl->acl_entry[i].ae_tag = ace[i].tag;
-		acl->acl_entry[i].ae_perm = ace[i].perm;
-		acl->acl_entry[i].ae_id =
-		    ace[i].tag == ACL_USER || ace[i].tag == ACL_GROUP ?
-		    ace[i].id : ACL_UNDEFINED_ID;
-	}
-	error = acl_posix1e_check(acl);
-	if (error)
-		acl_free(acl);
-	else
-		n->acl = acl;
-out:
-	kmem_free(ace, ACL_MAX_ENTRIES * sizeof(*ace));
-	return error;
-}
-
-/* Nothing changes a list as long as nothing can be written. */
-static int
-nb_acl_get(struct nb_node *n, struct acl **aclp)
-{
-	int error = 0;
-
-	mutex_enter(&n->acllock);
-	if (!n->aclknown) {
-		error = nb_acl_read(n);
-		n->aclknown = error == 0;
-	}
-	*aclp = n->acl;
-	mutex_exit(&n->acllock);
-	return error;
-}
-
 static int
 nb_can_access(struct vnode *vp, const struct nb_attr *a, accmode_t accmode,
     kauth_cred_t cred)
@@ -273,19 +174,64 @@ nb_vop_access(void *v)
 {
 	struct vop_access_args *ap = v;
 	struct vnode *vp = ap->a_vp;
+	const bool data = vp->v_type == VREG || vp->v_type == VDIR ||
+	    vp->v_type == VLNK;
 	struct nb_attr a;
 	int error;
 
 	/* A device or pipe may be written to all the same. */
-	if ((ap->a_accmode & VWRITE) != 0 &&
-	    (vp->v_type == VREG || vp->v_type == VDIR || vp->v_type == VLNK))
+	if ((ap->a_accmode & VWRITE) != 0 && data && nb_rdonly(vp))
 		return EROFS;
 	error = nb_inode_getattr(VTONB(vp)->ip, &a);
 	if (error)
 		return error;
+	if ((ap->a_accmode & VWRITE) != 0 && a.immutable)
+		return EPERM;
 	return kauth_authorize_vnode(ap->a_cred,
 	    KAUTH_ACCESS_ACTION(ap->a_accmode, vp->v_type, a.mode & ALLPERMS),
 	    vp, NULL, nb_can_access(vp, &a, ap->a_accmode, ap->a_cred));
+}
+
+/*
+ * XFS leaves space past the end of a file that is open for writing.  revoke(2)
+ * takes a vnode away without closing it, so the count is ours as well.
+ */
+static int
+nb_vop_open(void *v)
+{
+	struct vop_open_args *ap = v;
+	struct nb_node *n = VTONB(ap->a_vp);
+	struct nb_attr a;
+	int error;
+
+	if (ap->a_vp->v_type != VREG || (ap->a_mode & FWRITE) == 0)
+		return 0;
+	error = nb_inode_getattr(n->ip, &a);
+	if (error)
+		return error;
+	if (a.append && (ap->a_mode & O_APPEND) == 0)
+		return EPERM;
+	atomic_inc_uint(&n->nwriters);
+	xport_inode_open_write(n->ip);
+	return 0;
+}
+
+static int
+nb_vop_close(void *v)
+{
+	struct vop_close_args *ap = v;
+	struct nb_node *n = VTONB(ap->a_vp);
+	const bool written = (ap->a_fflag & FWRITE) != 0;
+
+	if (ap->a_vp->v_type != VREG)
+		return 0;
+	if (written) {
+		KASSERT(n->nwriters > 0);
+		atomic_dec_uint(&n->nwriters);
+		xport_inode_close_write(n->ip);
+	}
+	xport_release(n->ip, written);
+	return 0;
 }
 
 /*
@@ -324,7 +270,8 @@ nb_vop_getattr(void *v)
 	va->va_ctime = nb_timespec(a.ctime);
 	va->va_birthtime = nb_timespec(a.btime);
 	va->va_gen = a.gen;
-	va->va_flags = 0;
+	va->va_flags = (a.immutable ? SF_IMMUTABLE : 0) |
+	    (a.append ? SF_APPEND : 0) | (a.nodump ? UF_NODUMP : 0);
 	va->va_rdev = vp->v_type == VBLK || vp->v_type == VCHR ?
 	    makedev(a.rmajor, a.rminor) : NODEV;
 	va->va_bytes = a.blocks << DEV_BSHIFT;
@@ -333,28 +280,133 @@ nb_vop_getattr(void *v)
 	return 0;
 }
 
+/* Zero or an error; whether the caller may change what the vattr says. */
+static int
+nb_setattr_check(struct vnode *vp, const struct vattr *va,
+    const struct nb_attr *new, unsigned int what, kauth_cred_t cred)
+{
+	struct nb_attr a;
+	int error = 0;
+
+	nb_inode_attr(VTONB(vp)->ip, &a);
+	if ((what & (NB_SET_UID | NB_SET_GID)) != 0)
+		error = kauth_authorize_vnode(cred,
+		    KAUTH_VNODE_CHANGE_OWNERSHIP, vp, NULL,
+		    genfs_can_chown(vp, cred, a.uid, a.gid,
+		    (what & NB_SET_UID) != 0 ? new->uid : a.uid,
+		    (what & NB_SET_GID) != 0 ? new->gid : a.gid));
+	if (error == 0 && (what & (NB_SET_ATIME | NB_SET_MTIME)) != 0)
+		error = kauth_authorize_vnode(cred, KAUTH_VNODE_WRITE_TIMES,
+		    vp, NULL, genfs_can_chtimes(vp, cred, a.uid,
+		    va->va_vaflags));
+	if (error == 0 && (what & NB_SET_MODE) != 0)
+		error = kauth_authorize_vnode(cred,
+		    KAUTH_VNODE_WRITE_SECURITY, vp, NULL,
+		    genfs_can_chmod(vp, cred, a.uid, a.gid, new->mode));
+	return error;
+}
+
+static struct nb_time
+nb_time_of(struct timespec ts)
+{
+
+	return (struct nb_time){ .sec = ts.tv_sec, .nsec = ts.tv_nsec };
+}
+
+/* What a vattr asks for. */
+static unsigned int
+nb_setattr_parse(const struct vattr *va, struct nb_attr *a)
+{
+	unsigned int what = 0;
+
+	memset(a, 0, sizeof(*a));
+	if (va->va_uid != (uid_t)VNOVAL) {
+		what |= NB_SET_UID;
+		a->uid = va->va_uid;
+	}
+	if (va->va_gid != (gid_t)VNOVAL) {
+		what |= NB_SET_GID;
+		a->gid = va->va_gid;
+	}
+	if (va->va_mode != (mode_t)VNOVAL) {
+		what |= NB_SET_MODE;
+		a->mode = va->va_mode & ALLPERMS;
+	}
+	if (va->va_atime.tv_sec != VNOVAL) {
+		what |= NB_SET_ATIME;
+		a->atime = nb_time_of(va->va_atime);
+	}
+	if (va->va_mtime.tv_sec != VNOVAL) {
+		what |= NB_SET_MTIME;
+		a->mtime = nb_time_of(va->va_mtime);
+	}
+	return what;
+}
+
 /* Opening a device with O_TRUNC sets its size, which means nothing. */
+static int
+nb_setattr_size(struct vnode *vp, u_quad_t size)
+{
+	struct nb_attr a = { .size = size };
+
+	switch (vp->v_type) {
+	case VDIR:
+		return EISDIR;
+	case VREG:
+		break;
+	case VLNK:
+		return EINVAL;
+	default:
+		return 0;
+	}
+	if (nb_rdonly(vp))
+		return EROFS;
+	if (size > INT64_MAX)
+		return EINVAL;
+	if (size > (u_quad_t)nb_file_vsize(vp->v_mount, INT64_MAX))
+		return EFBIG;
+	return nb_inode_setattr(VTONB(vp)->ip, NB_SET_SIZE, &a);
+}
+
+/*
+ * utimes(2) may also set the time a file was made, which XFS has no way to
+ * change, so that is not an error.
+ */
 static int
 nb_vop_setattr(void *v)
 {
 	struct vop_setattr_args *ap = v;
 	const struct vattr *va = ap->a_vap;
+	struct vnode *vp = ap->a_vp;
+	struct nb_node *n = VTONB(vp);
+	struct nb_attr a;
+	unsigned int what;
+	kauth_cred_t old;
+	int error;
 
-	if (va->va_flags != (u_long)VNOVAL || va->va_uid != (uid_t)VNOVAL ||
-	    va->va_gid != (gid_t)VNOVAL || va->va_atime.tv_sec != VNOVAL ||
-	    va->va_mtime.tv_sec != VNOVAL || va->va_mode != (mode_t)VNOVAL)
+	if (va->va_type != VNON || va->va_nlink != (nlink_t)VNOVAL ||
+	    va->va_fsid != (dev_t)VNOVAL || va->va_fileid != (ino_t)VNOVAL ||
+	    va->va_blocksize != VNOVAL || va->va_rdev != (dev_t)VNOVAL ||
+	    va->va_bytes != (u_quad_t)VNOVAL || va->va_gen != VNOVAL)
+		return EINVAL;
+	what = nb_setattr_parse(va, &a);
+	if (nb_rdonly(vp) && (what != 0 || va->va_flags != (u_long)VNOVAL))
 		return EROFS;
-	if (va->va_size == (u_quad_t)VNOVAL)
-		return 0;
-	switch (ap->a_vp->v_type) {
-	case VDIR:
-		return EISDIR;
-	case VREG:
-	case VLNK:
-		return EROFS;
-	default:
-		return 0;
-	}
+	if (va->va_flags != (u_long)VNOVAL)
+		return EOPNOTSUPP;
+
+	error = nb_setattr_check(vp, va, &a, what, ap->a_cred);
+	if (error)
+		return error;
+	old = nb_cred_enter(ap->a_cred);
+	if (va->va_size != (u_quad_t)VNOVAL)
+		error = nb_setattr_size(vp, va->va_size);
+	if (error == 0 && what != 0)
+		error = nb_inode_setattr(n->ip, what, &a);
+	if (error == 0 && (what & NB_SET_MODE) != 0)
+		error = nb_acl_chmod(n, a.mode);
+	nb_cred_exit(old);
+	return error;
 }
 
 static int
@@ -401,12 +453,13 @@ nb_xattr_visible(const char *name, int ns)
 }
 
 static int
-nb_xattr_check(struct vnode *vp, int ns, struct uio *uio, kauth_cred_t cred)
+nb_xattr_check(struct vnode *vp, int ns, struct uio *uio, kauth_cred_t cred,
+    accmode_t accmode)
 {
 
 	if (uio != NULL && uio->uio_offset != 0)
 		return ENXIO;
-	return genfs_can_extattr(vp, cred, VREAD, ns);
+	return genfs_can_extattr(vp, cred, accmode, ns);
 }
 
 static int
@@ -419,7 +472,7 @@ nb_vop_getextattr(void *v)
 	int error;
 
 	error = nb_xattr_check(ap->a_vp, ap->a_attrnamespace, ap->a_uio,
-	    ap->a_cred);
+	    ap->a_cred, VREAD);
 	if (error)
 		return error;
 	if (!nb_xattr_visible(ap->a_name, ap->a_attrnamespace))
@@ -473,7 +526,7 @@ nb_vop_listextattr(void *v)
 	int error;
 
 	error = nb_xattr_check(ap->a_vp, ap->a_attrnamespace, ap->a_uio,
-	    ap->a_cred);
+	    ap->a_cred, VREAD);
 	if (error)
 		return error;
 	if (ap->a_size != NULL)
@@ -493,31 +546,240 @@ nb_vop_listextattr(void *v)
 	return error;
 }
 
+/* A list of permissions may be among them.  Without data, name goes. */
+static int
+nb_xattr_change(struct vnode *vp, int ns, const char *name, const void *data,
+    size_t len, kauth_cred_t cred)
+{
+	struct nb_node *n = VTONB(vp);
+	kauth_cred_t old;
+	int error;
+
+	if (!nb_xattr_visible(name, ns))
+		return EINVAL;
+	old = nb_cred_enter(cred);
+	error = xport_setxattr(n->ip, name, data, len, 0);
+	nb_cred_exit(old);
+	nb_acl_forget(n);
+	return error;
+}
+
+static int
+nb_vop_setextattr(void *v)
+{
+	struct vop_setextattr_args *ap = v;
+	struct uio *uio = ap->a_uio;
+	size_t len;
+	void *buf;
+	int error;
+
+	if (nb_rdonly(ap->a_vp))
+		return EROFS;
+	/* This was a way to remove one, and is not any more. */
+	if (uio == NULL)
+		return EINVAL;
+	error = nb_xattr_check(ap->a_vp, ap->a_attrnamespace, uio, ap->a_cred,
+	    VWRITE);
+	if (error)
+		return error;
+	len = uio->uio_resid;
+	if (len > NB_XATTR_MAX)
+		return E2BIG;
+
+	buf = kmem_alloc(len + 1, KM_SLEEP);
+	error = uiomove(buf, len, uio);
+	if (error == 0)
+		error = nb_xattr_change(ap->a_vp, ap->a_attrnamespace,
+		    ap->a_name, buf, len, ap->a_cred);
+	kmem_free(buf, len + 1);
+	return error;
+}
+
+static int
+nb_vop_deleteextattr(void *v)
+{
+	struct vop_deleteextattr_args *ap = v;
+	int error;
+
+	if (nb_rdonly(ap->a_vp))
+		return EROFS;
+	error = nb_xattr_check(ap->a_vp, ap->a_attrnamespace, NULL,
+	    ap->a_cred, VWRITE);
+	if (error)
+		return error;
+	return nb_xattr_change(ap->a_vp, ap->a_attrnamespace, ap->a_name,
+	    NULL, 0, ap->a_cred);
+}
+
 /*
- * Data
+ * Data.  XFS takes its locks and comes back through os_vn_read() and
+ * os_vn_write() in nb_pages.c.
  */
 static int
 nb_vop_read(void *v)
 {
 	struct vop_read_args *ap = v;
-	struct vnode *vp = ap->a_vp;
 	struct uio *uio = ap->a_uio;
-	const int advice = IO_ADV_DECODE(ap->a_ioflag);
-	vsize_t len;
+	struct os_uio u = { uio, IO_ADV_DECODE(ap->a_ioflag), 0 };
+	int64_t pos = uio->uio_offset;
+	size_t done = 1;
 	int error = 0;
 
-	if (vp->v_type == VDIR)
+	if (ap->a_vp->v_type == VDIR)
 		return EISDIR;
-	if (vp->v_type != VREG || uio->uio_offset < 0)
+	if (ap->a_vp->v_type != VREG || pos < 0)
 		return EINVAL;
-	while (error == 0 && uio->uio_resid > 0 &&
-	    uio->uio_offset < vp->v_size) {
-		len = MIN((size_t)(vp->v_size - uio->uio_offset),
-		    uio->uio_resid);
-		error = ubc_uiomove(&vp->v_uobj, uio, len, advice,
-		    UBC_READ | UBC_PARTIALOK | UBC_VNODE_FLAGS(vp));
-	}
+	while (error == 0 && done > 0 && uio->uio_resid > 0 &&
+	    pos < ap->a_vp->v_size)
+		error = xport_read(VTONB(ap->a_vp)->ip, &u, &pos,
+		    uio->uio_resid, &done);
 	return error;
+}
+
+/* Has the process been told how large its files may get? */
+static bool
+nb_over_limit(const struct uio *uio)
+{
+	const struct proc *p = curproc;
+
+	if (uio->uio_offset + uio->uio_resid <=
+	    p->p_rlimit[RLIMIT_FSIZE].rlim_cur)
+		return false;
+	mutex_enter(&proc_lock);
+	psignal(curproc, SIGXFSZ);
+	mutex_exit(&proc_lock);
+	return true;
+}
+
+static int
+nb_write(struct vnode *vp, struct uio *uio, int ioflag)
+{
+	const bool append = (ioflag & IO_APPEND) != 0;
+	const bool sync = (ioflag & IO_SYNC) == IO_SYNC;
+	const bool dsync = (ioflag & (IO_SYNC | IO_DSYNC)) != 0;
+	struct os_uio u = { uio, 0, 0 };
+	int64_t pos = uio->uio_offset;
+	size_t done = 1;
+	int error = 0;
+
+	/* After a part of it the next call tells what stopped it. */
+	while (error == 0 && done > 0 && uio->uio_resid > 0)
+		error = nb_inode_write(VTONB(vp)->ip, &u, &pos,
+		    uio->uio_resid, append, dsync, sync, &done);
+	return error;
+}
+
+/*
+ * With IO_UNIT all is written or nothing, as in ufs_readwrite.c.  Callers like
+ * the file server do not look at how much it was.
+ */
+static void
+nb_write_undo(struct vnode *vp, struct uio *uio, off_t offset, size_t resid,
+    off_t size)
+{
+	struct nb_attr a = { .size = size };
+
+	if (vp->v_size > size)
+		(void)nb_inode_setattr(VTONB(vp)->ip, NB_SET_SIZE, &a);
+	uio->uio_offset = offset;
+	uio->uio_resid = resid;
+}
+
+static int
+nb_vop_write(void *v)
+{
+	struct vop_write_args *ap = v;
+	struct vnode *vp = ap->a_vp;
+	struct uio *uio = ap->a_uio;
+	const off_t size = vp->v_size;
+	const size_t resid = uio->uio_resid;
+	kauth_cred_t old;
+	off_t offset;
+	int error;
+
+	if (vp->v_type != VREG)
+		return vp->v_type == VDIR ? EISDIR : EINVAL;
+	if ((ap->a_ioflag & IO_APPEND) != 0)
+		uio->uio_offset = size;
+	offset = uio->uio_offset;
+	if (offset < 0)
+		return EINVAL;
+	if (resid == 0)
+		return 0;
+	if (resid > (uint64_t)nb_file_vsize(vp->v_mount, INT64_MAX) ||
+	    offset > nb_file_vsize(vp->v_mount, INT64_MAX) - (off_t)resid ||
+	    nb_over_limit(uio))
+		return EFBIG;
+
+	old = nb_cred_enter(ap->a_cred);
+	error = nb_write(vp, uio, ap->a_ioflag);
+	if (error != 0 && (ap->a_ioflag & IO_UNIT) != 0)
+		nb_write_undo(vp, uio, offset, resid, size);
+	nb_cred_exit(old);
+	return error;
+}
+
+static int
+nb_vop_fallocate(void *v)
+{
+	struct vop_fallocate_args *ap = v;
+
+	if (nb_rdonly(ap->a_vp))
+		return EROFS;
+	if (ap->a_pos < 0 || ap->a_len < 0 || ap->a_pos >
+	    nb_file_vsize(ap->a_vp->v_mount, INT64_MAX) - ap->a_len)
+		return EFBIG;
+	return nb_inode_allocate(VTONB(ap->a_vp)->ip, ap->a_pos, ap->a_len);
+}
+
+static int
+nb_vop_fdiscard(void *v)
+{
+	struct vop_fdiscard_args *ap = v;
+
+	if (nb_rdonly(ap->a_vp))
+		return EROFS;
+	return nb_inode_punch(VTONB(ap->a_vp)->ip, ap->a_pos, ap->a_len);
+}
+
+/*
+ * Without FSYNC_WAIT, or with FSYNC_LAZY from the thread that does it every
+ * now and then, only start to write.  When a vnode is reclaimed its data has
+ * been written, and the log takes care of the rest.
+ */
+static int
+nb_fsync(struct vnode *vp, int flags, off_t start, off_t end)
+{
+
+	if ((flags & FSYNC_RECLAIM) != 0)
+		return 0;
+	if ((flags & FSYNC_WAIT) != 0)
+		return xport_fsync(VTONB(vp)->ip, start,
+		    end == 0 ? OS_VN_EOF : end,
+		    (flags & FSYNC_DATAONLY) != 0);
+	if (vp->v_type != VREG)
+		return 0;
+	rw_enter(vp->v_uobj.vmobjlock, RW_WRITER);
+	return VOP_PUTPAGES(vp, trunc_page(start), round_page(end),
+	    PGO_CLEANIT);
+}
+
+static int
+nb_vop_fsync(void *v)
+{
+	struct vop_fsync_args *ap = v;
+
+	return nb_fsync(ap->a_vp, ap->a_flags, ap->a_offlo, ap->a_offhi);
+}
+
+static int
+nb_specop_fsync(void *v)
+{
+	struct vop_fsync_args *ap = v;
+	int error;
+
+	error = nb_fsync(ap->a_vp, ap->a_flags, 0, 0);
+	return error != 0 ? error : spec_fsync(v);
 }
 
 /*
@@ -569,11 +831,21 @@ static int
 nb_vop_inactive(void *v)
 {
 	struct vop_inactive_v2_args *ap = v;
+	struct vnode *vp = ap->a_vp;
+	struct nb_attr a;
 
-	*ap->a_recycle = xport_inode_dontcache(VTONB(ap->a_vp)->ip);
+	nb_inode_attr(VTONB(vp)->ip, &a);
+	/* Do not write what nobody can read. */
+	if (a.nlink == 0 && vp->v_type == VREG)
+		nb_pages_drop(vp);
+	*ap->a_recycle = a.nlink == 0 || xport_inode_dontcache(VTONB(vp)->ip);
 	return 0;
 }
 
+/*
+ * XFS may still be at work on the vnode, which detach waits for.  A page fault
+ * looks at v_data with vmobjlock held.
+ */
 static int
 nb_vop_reclaim(void *v)
 {
@@ -582,9 +854,17 @@ nb_vop_reclaim(void *v)
 	struct nb_node *n = VTONB(vp);
 
 	VOP_UNLOCK(vp);
-	genfs_node_destroy(vp);
-	vp->v_data = NULL;
 	xport_inode_detach(n->ip);
+	nb_writer_forget(n);
+	genfs_node_destroy(vp);
+	rw_enter(vp->v_uobj.vmobjlock, RW_WRITER);
+	vp->v_data = NULL;
+	rw_exit(vp->v_uobj.vmobjlock);
+
+	while (n->nwriters > 0) {
+		n->nwriters--;
+		xport_inode_close_write(n->ip);
+	}
 	nb_inode_rele(n->ip);
 	nb_node_free(n);
 	return 0;
@@ -615,6 +895,8 @@ nb_vop_print(void *v)
 	{ &vop_print_desc,		nb_vop_print },			\
 	{ &vop_bwrite_desc,		vn_bwrite },			\
 	{ &vop_getextattr_desc,		nb_vop_getextattr },		\
+	{ &vop_setextattr_desc,		nb_vop_setextattr },		\
+	{ &vop_deleteextattr_desc,	nb_vop_deleteextattr },		\
 	{ &vop_listextattr_desc,	nb_vop_listextattr }
 
 int (**nb_vnodeop_p)(void *);
@@ -625,24 +907,32 @@ static const struct vnodeopv_entry_desc nb_vnodeop_entries[] = {
 	{ &vop_readdir_desc,		nb_vop_readdir },
 	{ &vop_readlink_desc,		nb_vop_readlink },
 	{ &vop_abortop_desc,		genfs_abortop },
-	{ &vop_open_desc,		genfs_nullop },
-	{ &vop_close_desc,		genfs_nullop },
+	{ &vop_open_desc,		nb_vop_open },
+	{ &vop_close_desc,		nb_vop_close },
 	{ &vop_read_desc,		nb_vop_read },
+	{ &vop_write_desc,		nb_vop_write },
+	{ &vop_fallocate_desc,		nb_vop_fallocate },
+	{ &vop_fdiscard_desc,		nb_vop_fdiscard },
 	{ &vop_bmap_desc,		nb_vop_bmap },
-	{ &vop_getpages_desc,		genfs_getpages },
-	{ &vop_putpages_desc,		genfs_putpages },
+	{ &vop_getpages_desc,		nb_vop_getpages },
+	{ &vop_putpages_desc,		nb_vop_putpages },
 	{ &vop_mmap_desc,		genfs_mmap },
 	{ &vop_seek_desc,		genfs_seek },
 	{ &vop_poll_desc,		genfs_poll },
 	{ &vop_kqfilter_desc,		genfs_kqfilter },
 	{ &vop_ioctl_desc,		genfs_enoioctl },
 	{ &vop_revoke_desc,		genfs_revoke },
-	{ &vop_fsync_desc,		genfs_nullop },
+	{ &vop_fsync_desc,		nb_vop_fsync },
 	{ &vop_pathconf_desc,		nb_vop_pathconf },
 	{ &vop_advlock_desc,		nb_vop_advlock },
-	/* These have to let go of what they are given. */
-	{ &vop_link_desc,		genfs_erofs_link },
-	{ &vop_symlink_desc,		genfs_erofs_symlink },
+	{ &vop_create_desc,		nb_vop_create },
+	{ &vop_mknod_desc,		nb_vop_mknod },
+	{ &vop_mkdir_desc,		nb_vop_mkdir },
+	{ &vop_symlink_desc,		nb_vop_symlink },
+	{ &vop_link_desc,		nb_vop_link },
+	{ &vop_remove_desc,		nb_vop_remove },
+	{ &vop_rmdir_desc,		nb_vop_rmdir },
+	{ &vop_rename_desc,		nb_vop_rename },
 	{ NULL, NULL }
 };
 const struct vnodeopv_desc nb_vnodeop_opv_desc = {
@@ -656,7 +946,7 @@ static const struct vnodeopv_entry_desc nb_specop_entries[] = {
 	{ &vop_close_desc,		spec_close },
 	{ &vop_read_desc,		spec_read },
 	{ &vop_write_desc,		spec_write },
-	{ &vop_fsync_desc,		spec_fsync },
+	{ &vop_fsync_desc,		nb_specop_fsync },
 	{ NULL, NULL }
 };
 const struct vnodeopv_desc nb_specop_opv_desc = {
@@ -670,7 +960,7 @@ static const struct vnodeopv_entry_desc nb_fifoop_entries[] = {
 	{ &vop_close_desc,		vn_fifo_bypass },
 	{ &vop_read_desc,		vn_fifo_bypass },
 	{ &vop_write_desc,		vn_fifo_bypass },
-	{ &vop_fsync_desc,		vn_fifo_bypass },
+	{ &vop_fsync_desc,		nb_vop_fsync },
 	{ &vop_strategy_desc,		vn_fifo_bypass },
 	{ NULL, NULL }
 };
