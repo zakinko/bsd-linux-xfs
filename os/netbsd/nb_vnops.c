@@ -896,7 +896,8 @@ nb_vop_inactive(void *v)
 
 /*
  * XFS may still be at work on the vnode, which detach waits for.  A page fault
- * looks at v_data with vmobjlock held.
+ * looks at v_data with vmobjlock held.  An interrupt that has let go of the last
+ * pages may not have let go of the vnode yet.
  */
 static int
 nb_vop_reclaim(void *v)
@@ -907,6 +908,7 @@ nb_vop_reclaim(void *v)
 
 	VOP_UNLOCK(vp);
 	xport_inode_detach(n->ip);
+	nb_output_wait(vp);
 	nb_writer_forget(n);
 	genfs_node_destroy(vp);
 	rw_enter(vp->v_uobj.vmobjlock, RW_WRITER);

@@ -74,6 +74,29 @@ for i in 1 2 3 4; do
 done
 rm -rf $m/share2 $m/share4 || fail "rm -r"
 
+echo "T vnodes reclaimed with dirty pages"
+# The files are too short to be written back before.
+vnodes=$(sysctl -n kern.maxvnodes)
+sysctl -w kern.maxvnodes=400 > /dev/null
+dd if=/bin/sh of=/var/shm/part bs=60k count=1 2> /dev/null
+for i in 1 2 3 4; do
+	(mkdir $m/v$i; j=0
+	while [ $j -lt 400 ]; do
+		cat /var/shm/part > $m/v$i/$j || fail "write v$i/$j"
+		j=$((j + 1))
+	done) &
+done
+wait
+for i in 1 2 3 4; do
+	j=0
+	while [ $j -lt 400 ]; do
+		cmp /var/shm/part $m/v$i/$j || fail "v$i/$j differs"
+		j=$((j + 1))
+	done
+done
+rm -rf $m/v1 $m/v2 $m/v3 $m/v4 /var/shm/part
+sysctl -w kern.maxvnodes=$vnodes > /dev/null
+
 echo "T limits and space"
 (ulimit -f 100; trap '' XFSZ
     dd if=/dev/zero of=$m/limited bs=64k count=10 2> /dev/null) &&

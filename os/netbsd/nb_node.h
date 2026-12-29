@@ -125,6 +125,7 @@ int	 nb_writer_start(struct os_mount *);
 void	 nb_writer_stop(struct os_mount *);
 void	 nb_writer_pause(struct os_mount *, bool);
 void	 nb_writer_forget(struct nb_node *);
+void	 nb_output_wait(struct vnode *);
 
 /* nb_names.c */
 int	 nb_find(struct vnode *dvp, const char *name, size_t len,
