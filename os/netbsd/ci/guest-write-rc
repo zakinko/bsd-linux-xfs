@@ -22,7 +22,7 @@ disk=/dev/ld2d
 
 network() {
 	sysctl -w net.inet.ip.dad_count=0 > /dev/null
-	ifconfig vioif0 inet 10.0.2.15 netmask 255.255.255.0 up ||
+	ifconfig wm0 inet 10.0.2.15 netmask 255.255.255.0 up ||
 	    fail "no network"
 }
 

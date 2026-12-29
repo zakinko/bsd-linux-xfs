@@ -74,7 +74,9 @@ class Guest:
                 "-serial", "chardev:con",
                 "-kernel", os.environ["KERNEL"],
                 "-append", "console=com root=ld0d rw",
-                "-nic", "user,model=virtio-net-pci"]
+                # vioif(4) stops for good when it cannot get an mbuf for any
+                # of its receive buffers.  wm(4) keeps those it has.
+                "-nic", "user,model=e1000"]
         if os.access("/dev/kvm", os.W_OK):
             opts += ["-enable-kvm", "-cpu", "host"]
         disks = [("root", os.environ["ROOT"], "snapshot=on"),
