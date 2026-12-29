@@ -1,10 +1,19 @@
 # Putting XFS under NetBSD's vnode and page cache layers
 
-Notes of 2026-12-28, from reading the netbsd-11 branch (11.1).  Functions are
-named with their file under `sys/`.  What exists is mounting for reading,
-section 7, in `nb_vfsops.c`, `nb_vnops.c` and `nb_inode.c`.  Whatever is said
-about writing is a plan.  Names starting with `xport_` and `os_vn_` are those
-of `port/xport.h` and `port/os_vfs.h`.
+Notes of 2026-12-29, for the netbsd-11 branch (11.1) and -current.  Functions
+are named with their file under `sys/`.  Names starting with `xport_` and
+`os_vn_` are those of `port/xport.h` and `port/os_vfs.h`.
+
+| | |
+|---|---|
+| `nb_vfsops.c` | mount, unmount, sync, loading a vnode |
+| `nb_vnops.c`, `nb_names.c`, `nb_rename.c`, `nb_acl.c` | vnode operations |
+| `nb_pageio.c` | page faults, writing back, the thread that writes |
+| `nb_pages.c` | `os_vn_*`: what XFS wants done with cached data |
+| `nb_inode.c` | the side of `port/`, behind the plain types of `nb_xfs.h` |
+
+The headers of the kernel and those of `port/linux` define many of the same
+names, so no file includes both.
 
 ## 1. What os_*.c rests on
 
@@ -47,11 +56,11 @@ with that key is being loaded or reclaimed, and otherwise calls
 XFS has its own cache underneath and uses many inodes that have no vnode.
 
 * Key: the inode number, 8 bytes.
-* `v_data`: a structure of ours that starts with `struct genfs_node`, since
-  `VTOG()` casts `v_data`.  It has the pointer to the inode, the count of I/O
-  not finished yet and the last write error.  It lives from `VFS_LOADVNODE()`
-  to `VOP_RECLAIM()`.  It cannot be a part of the XFS inode, which may be
-  recycled for another file or outlive the vnode.
+* `v_data`: `struct nb_node`, which starts with `struct genfs_node`, since
+  `VTOG()` casts `v_data`.  It has the pointer to the inode and the last write
+  error.  It lives from `VFS_LOADVNODE()` to `VOP_RECLAIM()`.  It cannot be a
+  part of the XFS inode, which may be recycled for another file or outlive the
+  vnode.
 * Loading: get the inode with `xport_iget()`, which may find one that waits
   for reclaim and revive it, then `xport_inode_attach()`.
 * Lookup, create: XFS returns a referenced inode; `vcache_get()` with its
@@ -69,115 +78,98 @@ Rules that follow:
 1. Inactivation, log commit and recovery never call `vcache_get()`.  They
    could wait for the reclaim of a vnode which waits for them.  A comment in
    `zfs_netbsd_fsync()` (`zfs_vnops.c`) tells of that deadlock.
-2. The page daemon may take a vnode with `vcache_tryvget()` only.  Its last
-   `vrele()` is put off by `vrelel()`.
+2. The page daemon takes no vnode at all, and the thread that writes for it
+   uses `vcache_tryvget()` and `vrele_async()`.
 3. The number may be in use again with another generation.  `VFS_FHTOVP()`
    compares the generation after it has the vnode.
-
-`xport_inode_detach()` waits for the users of `os_vn_*`.  None of those may
-hold the last reference to that vnode, or wait for its reclaim.
+4. `xport_inode_detach()` waits for the users of `os_vn_*`.  None of those may
+   hold the last reference to that vnode, or wait for its reclaim.
 
 ## 3. Page cache
 
+Space for data is reserved when it is written to memory, so that a process
+hears of ENOSPC while it can still do something about it.  `nb_pages.h` says
+what the state of a page means: a dirty page that is not PG_RDONLY has space
+for all of its blocks, and processes may write to it without asking.  Every
+other page is mapped read-only.
+
 ### Reading and faults
 
-`genfs_getpages()` (`miscfs/genfs/genfs_io.c`) takes `g_glock` as writer if
-it may have to allocate and as reader otherwise, widens the request to whole
-file system blocks and calls `genfs_getpages_read()`.  Where `VOP_BMAP()`
-returns -1 the page is zeroed and, unless this is a write, marked PG_RDONLY.
-A write fault on such a page calls `GOP_ALLOC()`, with the pages busy.
+`genfs_getpages()` (`miscfs/genfs/genfs_io.c`) reads.  `VOP_BMAP()` reports
+delayed and unwritten extents as holes: a page that has been written is in the
+cache until it is on disk, so nobody reads zeros instead of data.
+`invalidate_lock` is held around it, or the blocks could be given to another
+file between the mapping and the I/O.
 
-* `GOP_ALLOC()` for XFS reserves space for a delayed allocation.  This needs
-  ILOCK but no transaction.  When space is short XFS wants to write back data
-  to turn estimates into real numbers.  That must be handed to another thread
-  and not waited for with pages busy; the caller lets go and tries again.
-* `VOP_BMAP()` must report delayed and unwritten extents as holes.  A page
-  that has been written is in the cache until it is on disk, so nobody reads
-  the zeros instead of data.
-* Shared extents (reflink) have a block but must be PG_RDONLY too, so that
-  the first write faults and gets a COW reservation.  genfs has no way to say
-  this.  We need our own `getpages` around `genfs_getpages()` that marks the
-  pages afterwards, before they are unbusied, or a small addition to genfs.
-  Until then do not mount file systems with reflink for writing.
+A write fault does not go to genfs.  `xport_write_fault()` reserves the space
+with `invalidate_lock` held, then the page is marked dirty and writable.
+uvm_fault() wants the page busy, and XFS must not wait for busy pages, so it is
+let go of and taken again; if it was written back in between, all is done once
+more.  This covers shared extents (reflink) too: their pages are read-only when
+clean like all others, so the first write asks.
+
+With PGO_LOCKED uvm_fault() would take clean pages to write to, so that is
+refused for writing.
 
 ### write(2)
 
-`ubc_fault()` (`uvm/uvm_bio.c`) passes PGO_NOBLOCKALLOC and relies on pages
-in the window not being PG_RDONLY.  So blocks must be there before the copy.
-FFS does it in `ufs_balloc_range()` (`ufs/ufs/ufs_inode.c`): lock genfs node
-as writer, `VOP_GETPAGES()` with PGO_GLOCKHELD, `GOP_ALLOC()`, clear
-PG_RDONLY, mark dirty.  XFS needs the same with a reservation in place of the
-allocation, and must give the reservation back when the copy fails.
+`xport_write()` reserves the space and calls `os_vn_write()`.  This copies the
+data of the program to a buffer first, as the memory it comes from may be the
+very pages it goes to, then takes the pages, reading what is not overwritten,
+and copies.  `ubc_uiomove()` cannot be used: it holds pages busy while it
+faults on the program's memory, and wants pages that are writable for
+processes.  Every MB the data before it begins to be written back.
 
 ### Write back
 
-`genfs_do_putpages()` collects neighbouring dirty pages up to MAXPHYS, within
-what `GOP_PUTRANGE()` allows, marks them busy and calls `GOP_WRITE()` without
-the object lock.  `genfs_do_io()` then maps and issues the I/O and silently
-leaves out what has block -1.  With delayed allocation that would lose data:
-we need our own `GOP_WRITE()` which
-
-1. asks XFS for the mapping, allocating as needed (a transaction, ILOCK);
-2. sends one buf for each extent;
-3. at completion queues work if the extent was unwritten or COW, or the size
-   on disk grows, as this needs a transaction;
-4. only after that work finishes the pages and lowers `v_numoutput`, so that
-   whoever waits for `v_numoutput` has waited for all of it.
+`genfs_do_putpages()` collects neighbouring dirty pages and calls
+`nb_gop_write()`, which hands them to `xport_writeback()`.  Before that it marks
+them read-only and clean, because the reservation is used up.  When XFS is done
+with all of the blocks, and with the transaction that follows if there is one,
+`nb_wb_done()` lowers `v_numoutput` and then lets go of the pages.  After that
+the vnode may be gone.
 
 `uvm_aio_aiodone_pages()` (`uvm/uvm_pager.c`) makes a page dirty again for
-ENOMEM only.  After any other error it becomes clean and the data is lost,
-and nobody keeps the error.  We record it in our node for the next
-`os_vn_sync()` and fsync.
+ENOMEM only, and nobody keeps other errors.  Ours stay in the node for the next
+`os_vn_sync()` or fsync.  sync(2) says that there are some, and leaves them.
+
+With PGO_SYNCIO `genfs_do_putpages()` passes over pages that are busy, though
+they may be dirty and busy only because somebody reads them; without it, it
+waits for each.  An fsync that misses data is not what we want, so
+`nb_putpages_sync()` leaves the flag out, and waits for the writes itself.
 
 ### The page daemon
 
 `uvmpd_scan_queue()` puts one page at a time with PGO_CLEANIT|PGO_FREE.  If
 it allocated space it would start a transaction, which waits for log space,
-which may wait for memory: the page daemon would wait for itself.
-
-* ZFS: `zfs_putapage()` fails with ENOMEM in the page daemon, so the page
-  stays dirty and waits for the next sync.
-* LFS: `lfs_putpages()` (`ufs/lfs/lfs_pages.c`) lets genfs free clean pages;
-  for dirty ones it queues the inode for the writer thread and returns
-  EWOULDBLOCK.
-
-XFS should do as LFS: clean pages are freed at once, dirty ones wake a thread
-of the mount that writes back the file.  NetBSD has nothing like
-PF_MEMALLOC, so this thread needs what it allocates set aside: a pool with a
-low water mark for its bufs and ioends.  Writing overwrites of written extents
-straight from the page daemon, if ILOCK can be had without waiting, can come
-later.
-
-### mmap and pages that are being written
-
-genfs does not always write protect a page when it cleans it.  A process may
-change it again without a fault and without a new reservation.  This is
-harmless if the block is the file's own.  Before blocks become shared
-(reflink, dedupe, exchange) take `g_glock` as writer and put the range with
-PGO_CLEANIT|PGO_SYNCIO|PGO_FREE, so that the next access faults.  Punching a
-hole must free the pages as well.
+which may wait for memory: the page daemon would wait for itself.  It calls
+`xport_writeback_nowait()`, which overwrites blocks that are there and have been
+written, and refuses all else.  What it refuses stays dirty, as in LFS
+(`ufs/lfs/lfs_pages.c`), and the file goes to the queue of the thread
+"xfswrite" of the mount.  A page fault and write(2) write back themselves when
+memory is short.
 
 ## 4. Lock order
 
     vnode lock
       IOLOCK (i_rwsem)
-        MMAPLOCK (invalidate_lock) = g_glock
-          busy pages
-            transaction, log reservation
-              ILOCK
-                buffers
+        MMAPLOCK (invalidate_lock)
+          g_glock
+            busy pages
+              transaction, log reservation
+                ILOCK
+                  buffers
 
 * Holding a transaction or ILOCK, never wait for a busy page, copy to or from
   user space, or call `os_vn_*` except `os_vn_dirty()`.
+* Writing back begins a transaction with pages busy, so whoever waits for a
+  busy page must not have one.
 * A page fault takes no vnode lock, so IOLOCK stays, though the vnode lock
   already covers most of what it is for.
-* MMAPLOCK and `g_glock` protect the same thing, and only
-  `genfs_getpages()` takes `g_glock`; putpages does not.  So `invalidate_lock`
-  should be `g_glock`.  Then writing back and freeing pages with it held is
-  fine, but anything that faults, `ubc_zerorange()` for one, would take it
-  again.  To clear part of a page: get it with PGO_GLOCKHELD, for which genfs
-  wants the lock held as writer, and clear it by hand.
-* `g_glock` is a krwlock and must be released by the thread that took it.
+* Pages of a range are made busy from the lowest one up.
+* A page fault keeps a reference to the inode and not `xport_inode_enter()`:
+  genfs waits in it for a vnode that is being reclaimed, and the reclaim would
+  wait for the fault.
 * Two vnodes: XFS orders inodes by number.  Rename takes vnode locks in the
   order of `genfs_rename` (`miscfs/genfs/genfs_rename.c`), parent first, and
   ILOCKs inside of them by number, which does not conflict.
@@ -192,11 +184,16 @@ hole must free the pages as well.
 * Name cache: `cache_lookup()`, `cache_enter()` with negative entries, and
   `cache_purge()` where names change.  Leave out `cache_enter_id()` at first:
   it lets lookups skip `VOP_ACCESS()`, and ACLs would have to agree.
-* `VOP_FSYNC()`: put the range with PGO_CLEANIT|PGO_SYNCIO, wait until
-  `v_numoutput` is 0, then force the log up to the inode's last change.
-  FSYNC_DATAONLY may skip the time stamps, FSYNC_RECLAIM needs no log force,
-  FSYNC_LAZY starts the I/O only.
-* Suspend: with IMNT_HAS_TRANS `vnode_if.c` puts every operation inside
+* `VOP_FSYNC()`: `xport_fsync()`, which writes back, waits, and forces the log
+  up to the inode's last change.  FSYNC_LAZY starts the I/O only.
+* Rename that differs in case only, in a file system without regard to case,
+  does nothing.  genfs would take it for two links to one file and remove one.
+* New files get the group of their directory ("grpid"), as in all file systems
+  here.  The mount option "nogrpid" gives them that of the process.
+* chmod(2) of a file with an ACL changes its entries as well, and new files
+  inherit the default ACL of the directory.  XFS leaves both to its caller.
+  There is no `VOP_SETACL()`: lists are made with setextattr(8), or by Linux.
+* Suspend is not supported.  With IMNT_HAS_TRANS `vnode_if.c` puts every operation inside
   fstrans, so `VFS_SUSPENDCTL()` keeps callers out by setting
   FSTRANS_SUSPENDING, syncs, quiesces the log with XFS's `freeze_fs` and sets
   FSTRANS_SUSPENDED.  XFS's own workers (inodegc, blockgc, ioends) do not come
@@ -212,32 +209,32 @@ hole must free the pages as well.
 
 Larger than a page:
 
-* `genfs_getpages()` already reads whole blocks, by `mnt_fs_bshift`.
-* Write back collects dirty pages only.  If a block is unwritten or COW, all
-  of its pages have to go out before it is converted, or the rest of the block
-  shows old contents.  `GOP_PUTRANGE()` widens the range, and the clean pages
-  of the block have to be marked dirty first.  `check_dirty()`
-  (`ufs/lfs/lfs_pages.c`) does this for LFS.
-* A 64 KB block is exactly MAXPHYS where that is 64 KB, so it is one cluster
-  at most, and must start at the block.
+* A block is written as a whole or not at all: if it is unwritten or shared,
+  the rest of it would show old contents afterwards.  So all pages of a block
+  are dirty, or none.  `nb_gop_putrange()` starts at a block, and if a page is
+  missing in what genfs collected, because somebody had it, all go back and
+  `nb_block_complete()` sees to it that the next time none is missing.
+* There are no pages past the last one of the file.  A page of zeros takes
+  their place when the last block is written.
+* A block must fit in MAXPHYS, 64 KB on most machines.  Larger ones can be read
+  only.
 
 Smaller than a page (sparc64 has 8 KB pages, and 1 KB blocks exist):
 
 * One page has several extents and one buf for each.  There is no dirty
-  state by block.  Blocks that were holes stay holes, which is what
-  `genfs_do_io()` does by itself.  Writing a clean block again is harmless
-  unless it is shared; then it costs a needless copy.
-* A write through mmap reserves space for the whole page.
+  state by block.
+* A write through mmap reserves space for the whole page, but not past the end
+  of the file.  When the file grows, its last page is made read-only.
 
-## 7. Mounting for reading
+## 7. Mounting
 
-The headers of the kernel and those of `port/linux` define many of the same
-names, so no file includes both.  `nb_inode.c` is on the side of `port/`; the
-vnode layer calls it, and `xport_*()`, through the plain types of `nb_xfs.h`.
-
-* A mount that is not read-only gives EROFS, a remount EOPNOTSUPP.
 * When `VFS_MOUNT()` fails for a new mount nobody calls `VFS_UNMOUNT()`.  What
   can fail (`set_statvfs_info()`) therefore comes before the mount itself.
+* Recovery of a dirty log writes even for a read-only mount.  The device is
+  opened for writing if it can be.  If not, a dirty log is refused, except with
+  `norecovery`.
+* An update to read-only fails with files open for writing, unless forced.
+  "noatime" does not change with an update.
 * `genfs_getpages_read()` sends its bufs to the vnode that `VOP_BMAP()` names,
   not through `VOP_STRATEGY()`.  Naming the realtime device there is all that
   its files need.  Inline and unwritten data is a hole to it.
@@ -249,31 +246,22 @@ vnode layer calls it, and `xport_*()`, through the plain types of `nb_xfs.h`.
 * ACLs are honoured, through `genfs_can_access_acl_posix1e()`.  The group bits
   of a file with an ACL are its mask, so without the ACL the owning group could
   do more than it may.  An ACL that cannot be read denies access.
-* Recovery of a dirty log writes even for a read-only mount.  `os_block.c`
-  opens the device for reading only, so such a mount is refused, except with
-  `norecovery`.
-* Unmount: `vflush()`, which detaches all inodes, then `xport_unmount()`, then
-  `os_bdev_close()`.
-* The page daemon only frees clean pages, and nothing here ever dirties one.
+* Unmount: stop the queue of "xfswrite", `vflush()`, which detaches all inodes,
+  wait for page faults, then `xport_unmount()`, then `os_bdev_close()`.
+* sync(2) starts to write and does not wait, like in the other file systems.
+* File flags cannot be changed.  There are no quotas, as
+  `port/config.h` leaves them out.
 
-To use it, `modload ./xfs.kmod` and `mount_xfs -o ro /dev/sd0d /mnt`; options
-that mount(8) does not know go to XFS.  `ci/mount.sh` compares the contents of
-the images of `os/user/tests` with what Linux listed, by read(2), by mmap(2)
-and by file handles, and then tries damaged ones.
+To use it, `modload ./xfs.kmod` and `mount_xfs /dev/sd0d /mnt`; options that
+mount(8) does not know go to XFS.
 
-## 8. port/os_vfs.h: can NetBSD do it?
+## 8. Tests
 
-| | |
-|---|---|
-| `os_vn_sync` | Yes: `VOP_PUTPAGES()` with PGO_CLEANIT\|PGO_SYNCIO, and wait for ioends.  The earlier error comes from our node. |
-| `os_vn_discard` | Yes: PGO_FREE for whole pages; the parts at the ends see section 4. |
-| `os_vn_invalidate` | Yes, but in two steps: look for dirty pages in the range, then free it.  With `g_glock` held nothing gets in between except through pages already mapped. |
-| `os_vn_setsize` | `uvm_vnp_setsize()` (`uvm/uvm_vnode.c`), which already frees the whole pages past a smaller end and waits for those being written. |
-| `os_vn_dirty` | Yes, as a hint, from `v_numoutput` and VI_ONWORKLST without a lock. |
-| `os_mount_sync_data` | Yes: a `vfs_vnode_iterator`, as in `ffs_sync()`. |
-| `os_bdev_open`, `os_bdev_close` | Done in `os_block.c`. |
-| `os_cred_*` | Yes, from `kauth_cred_get()`.  ADMIN, OWNER, SETID and RESOURCE map to kauth's system and vnode scopes.  A worker thread has the credentials of the kernel. |
-
-What the header should say in addition: whether `invalidate_lock` is held in
-each call.  It decides whether clearing part of a page passes PGO_GLOCKHELD or
-deadlocks.
+* `ci/mount.sh` compares the contents of the images of `os/user/tests` with
+  what Linux listed, by read(2), by mmap(2) and by file handles, and then tries
+  damaged ones.
+* `ci/write.sh` runs the scripts of `os/user/tests` that change file systems at
+  random, with `ci/guest.py` in place of xfsrw.  A guest does the system calls.
+  Its disk is `ci/nbd.py`, which knows what has been flushed, and loses the rest
+  at a power failure.  Linux and xfs_repair look at the result.
+* `ci/guest-rules` and `ci/guest-errors` are for what is particular to NetBSD.
