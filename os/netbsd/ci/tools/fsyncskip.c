@@ -8,10 +8,11 @@
  * usage: fsyncskip [-c] file raw-device rounds
  *
  * The file is made on a file system whose blocks are larger than a page.  In
- * each round its first page is written, the later ones are thrown out of
- * memory, and while a thread has one of these read in, by a page fault, the file is
- * synced.  Then the first page is read from the raw device.  With -c nobody
- * reads, for comparison.
+ * each round its first page is changed by way of mmap(2), for write(2) makes the
+ * whole block dirty.  The later pages are thrown out of memory, and while a
+ * thread has one of these read in, by a page fault, the file is synced.  Then
+ * the first page is read from the raw device.  With -c nobody reads, for
+ * comparison.
  */
 
 #include <sys/mman.h>
@@ -27,11 +28,7 @@
 #include <unistd.h>
 
 #define PAGES	8
-/*
- * The one to read.  Those next to the first one get dirty with it, since
- * write(2) maps more than a page at a time.
- */
-#define OTHER	4
+#define OTHER	4	/* the one to read */
 #define SCAN	(1 << 20)
 
 struct stamp {
@@ -162,7 +159,8 @@ main(int argc, char **argv)
 	if (fsync(fd) == -1)
 		err(1, "fsync");
 	where = find(raw, st);
-	map = mmap(NULL, PAGES * pgsz, PROT_READ, MAP_SHARED, fd, 0);
+	map = mmap(NULL, PAGES * pgsz, PROT_READ | PROT_WRITE,
+	    MAP_SHARED, fd, 0);
 	if (map == MAP_FAILED)
 		err(1, "mmap");
 	(void)madvise(map, PAGES * pgsz, MADV_RANDOM);
@@ -172,7 +170,8 @@ main(int argc, char **argv)
 	if (!alone && pthread_create(&t, NULL, reader, &rounds) != 0)
 		errx(1, "pthread_create");
 	for (i = 1; i <= rounds; i++) {
-		put(fd, st, 0, i);
+		st->round = i;
+		memcpy(map, st, sizeof(*st));
 		if (msync(map + OTHER * pgsz, (PAGES - OTHER) * pgsz,
 		    MS_INVALIDATE) == -1)
 			err(1, "msync");
