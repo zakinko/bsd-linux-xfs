@@ -386,17 +386,18 @@ os_vn_write(struct os_vnode *vn, struct os_uio *u, int64_t pos, size_t len,
 {
 	struct vnode *vp = nb_vnode(vn);
 	const size_t space = MIN(len, (size_t)nb_span(vp));
+	off_t at, next;
 	char *buf;
-	size_t n;
 
 	*done = 0;
 	if (u->error != 0)
 		return u->error;
 	buf = kmem_alloc(space, KM_SLEEP);
 	while (u->error == 0 && *done < len) {
-		n = MIN(nb_step(vp, pos + *done, pos + len) - (pos + *done),
-		    (off_t)space);
-		u->error = nb_write_step(vp, u, pos + *done, n, buf, done);
+		at = pos + *done;
+		next = nb_step(vp, at, MIN(at + (off_t)space,
+		    pos + (off_t)len));
+		u->error = nb_write_step(vp, u, at, next - at, buf, done);
 	}
 	kmem_free(buf, space);
 	return u->error;

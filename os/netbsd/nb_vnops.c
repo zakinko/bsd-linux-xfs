@@ -387,7 +387,7 @@ nb_vop_setattr(void *v)
 	if (va->va_type != VNON || va->va_nlink != (nlink_t)VNOVAL ||
 	    va->va_fsid != (dev_t)VNOVAL || va->va_fileid != (ino_t)VNOVAL ||
 	    va->va_blocksize != VNOVAL || va->va_rdev != (dev_t)VNOVAL ||
-	    va->va_bytes != (u_quad_t)VNOVAL || va->va_gen != VNOVAL)
+	    va->va_bytes != (u_quad_t)VNOVAL || va->va_gen != (u_long)VNOVAL)
 		return EINVAL;
 	what = nb_setattr_parse(va, &a);
 	if (nb_rdonly(vp) && (what != 0 || va->va_flags != (u_long)VNOVAL))
