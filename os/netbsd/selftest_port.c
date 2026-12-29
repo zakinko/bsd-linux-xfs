@@ -182,6 +182,8 @@ static const struct {
 } st_port_tests[] = {
 	{ "atomics",	test_atomics },
 	{ "locks",	test_locks },
+	{ "waits",	test_waits },
+	{ "kthreads",	test_kthreads },
 	{ "workqueues",	test_workqueues },
 	{ "memory",	test_memory },
 	{ "percpu",	test_percpu },

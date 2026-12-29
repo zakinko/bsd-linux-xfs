@@ -57,6 +57,7 @@ static const struct {
 	{ "atomics",	test_atomics },
 	{ "locks",	test_locks },
 	{ "waits",	test_waits },
+	{ "signals",	test_signals },
 	{ "kthreads",	test_kthreads },
 	{ "workqueues",	test_workqueues },
 	{ "memory",	test_memory },

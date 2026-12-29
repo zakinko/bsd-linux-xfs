@@ -27,8 +27,8 @@ FLAGS=	$(COMMON) $(WARN)
 # The files of port/data.mk are written with fewer warnings in mind.
 DFLAGS=	$(COMMON) -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare
 
-TESTS=	sync_block.c sync_locks.c sync_main.c sync_memory.c sync_waits.c \
-	sync_wkq.c
+TESTS=	sync_block.c sync_locks.c sync_main.c sync_memory.c sync_signals.c \
+	sync_waits.c sync_wkq.c
 
 check: sync_test
 	./sync_test $(ROUNDS)

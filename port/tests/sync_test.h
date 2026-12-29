@@ -26,6 +26,7 @@ void	 run_threads(unsigned int n, void (*fn)(unsigned int));
 void	 test_atomics(void);
 void	 test_locks(void);
 void	 test_waits(void);
+void	 test_signals(void);
 void	 test_kthreads(void);
 void	 test_workqueues(void);
 void	 test_memory(void);

@@ -44,7 +44,7 @@ XPORT_SELFTEST?=	yes
 CPPFLAGS+=	-DXPORT_SELFTEST
 SRCS+=		selftest.c selftest_block.c selftest_port.c
 SRCS+=		selftest_mount.c
-SRCS+=		sync_locks.c sync_memory.c sync_wkq.c
+SRCS+=		sync_locks.c sync_memory.c sync_waits.c sync_wkq.c
 .PATH:		${XPORT}/port/tests
 CPPFLAGS+=	-I${XPORT}/os/netbsd/ktest -I${XPORT}/port/tests
 .endif
