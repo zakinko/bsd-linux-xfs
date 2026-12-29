@@ -102,6 +102,17 @@ nb_open_device(struct mount *mp, const char *fspec, struct os_bdev **bp)
 	return error;
 }
 
+/*
+ * XFS has lists of permissions without being asked, so say so.  An update
+ * leaves only the flags that it was given.
+ */
+static void
+nb_mount_flags(struct mount *mp)
+{
+
+	mp->mnt_flag |= MNT_LOCAL | MNT_POSIX1EACLS;
+}
+
 static void
 nb_mount_setup(struct mount *mp, struct os_mount *m)
 {
@@ -112,7 +123,7 @@ nb_mount_setup(struct mount *mp, struct os_mount *m)
 	st->f_fsidx.__fsid_val[1] = makefstype(MOUNT_XFS);
 	st->f_fsid = st->f_fsidx.__fsid_val[0];
 	st->f_namemax = NB_NAME_MAX;
-	mp->mnt_flag |= MNT_LOCAL;
+	nb_mount_flags(mp);
 	mp->mnt_iflag |= IMNT_MPSAFE | IMNT_SHRLOOKUP | IMNT_CAN_RWTORO;
 	mp->mnt_dev_bshift = DEV_BSHIFT;
 	mp->mnt_data = m;
@@ -261,6 +272,8 @@ nb_mount_update(struct mount *mp, const struct xfs_args *args)
 	if (error)
 		return error;
 	error = nb_remount(mp, options);
+	if (error == 0)
+		nb_mount_flags(mp);
 	nb_free_options(options);
 	return error;
 }

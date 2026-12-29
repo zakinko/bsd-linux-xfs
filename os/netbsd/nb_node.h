@@ -147,6 +147,9 @@ void	 nb_acl_forget(struct nb_node *);
 int	 nb_acl_chmod(struct nb_node *, mode_t);
 int	 nb_acl_inherit(struct inode *dir, mode_t *, struct acl **);
 int	 nb_acl_give(struct inode *, mode_t, struct acl *);
+int	 nb_vop_getacl(void *);
+int	 nb_vop_setacl(void *);
+int	 nb_vop_aclcheck(void *);
 
 /* os_vfs.c: who is asking, as long as it is not the thread itself. */
 kauth_cred_t nb_cred_enter(kauth_cred_t);

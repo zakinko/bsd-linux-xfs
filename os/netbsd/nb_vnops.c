@@ -472,6 +472,13 @@ nb_vop_pathconf(void *v)
 	case _PC_PIPE_BUF:
 		*ap->a_retval = PIPE_BUF;
 		return 0;
+	case _PC_ACL_NFS4:
+		*ap->a_retval = 0;
+		return 0;
+	case _PC_ACL_PATH_MAX:
+		*ap->a_retval = ACL_MAX_ENTRIES;
+		return 0;
+	case _PC_ACL_EXTENDED:
 	case _PC_CHOWN_RESTRICTED:
 	case _PC_NO_TRUNC:
 	case _PC_SYNC_IO:
@@ -931,6 +938,9 @@ nb_vop_print(void *v)
 	{ &vop_accessx_desc,		genfs_accessx },		\
 	{ &vop_getattr_desc,		nb_vop_getattr },		\
 	{ &vop_setattr_desc,		nb_vop_setattr },		\
+	{ &vop_getacl_desc,		nb_vop_getacl },		\
+	{ &vop_setacl_desc,		nb_vop_setacl },		\
+	{ &vop_aclcheck_desc,		nb_vop_aclcheck },		\
 	{ &vop_fcntl_desc,		genfs_fcntl },			\
 	{ &vop_inactive_desc,		nb_vop_inactive },		\
 	{ &vop_reclaim_desc,		nb_vop_reclaim },		\

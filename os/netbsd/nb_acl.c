@@ -13,6 +13,7 @@
 
 #include "nb_node.h"
 
+#include <sys/kauth.h>
 #include <sys/kmem.h>
 #include <sys/malloc.h>
 #include <sys/stat.h>
@@ -187,5 +188,141 @@ nb_acl_give(struct inode *ip, mode_t mode, struct acl *acl)
 	if (error == 0)
 		error = nb_acl_write(ip, false, acl);
 	acl_free(acl);
+	return error;
+}
+
+/*
+ * The vnode operations.  As in ufs_acl.c, but there is only one kind of lists,
+ * and up to ACL_MAX_ENTRIES in one.
+ */
+
+/* A file without a list has one that says what the mode does. */
+static void
+nb_acl_of_mode(struct acl *acl, mode_t mode)
+{
+	static const acl_tag_t tags[] = { ACL_USER_OBJ, ACL_GROUP_OBJ, ACL_OTHER };
+	unsigned int i;
+
+	acl->acl_cnt = __arraycount(tags);
+	for (i = 0; i < __arraycount(tags); i++) {
+		acl->acl_entry[i].ae_tag = tags[i];
+		acl->acl_entry[i].ae_id = ACL_UNDEFINED_ID;
+	}
+	nb_acl_set_mode(acl, mode);
+}
+
+/* A directory without a default list has one without entries. */
+int
+nb_vop_getacl(void *v)
+{
+	struct vop_getacl_args *ap = v;
+	struct inode *ip = VTONB(ap->a_vp)->ip;
+	const bool dflt = ap->a_type == ACL_TYPE_DEFAULT;
+	struct nb_attr a;
+	struct acl *acl;
+	int error;
+
+	if (!dflt && ap->a_type != ACL_TYPE_ACCESS)
+		return EINVAL;
+	error = nb_acl_read(ip, dflt, &acl);
+	if (error)
+		return error;
+	if (acl != NULL) {
+		memcpy(ap->a_aclp, acl, sizeof(*acl));
+		acl_free(acl);
+	} else {
+		memset(ap->a_aclp, 0, sizeof(*ap->a_aclp));
+		ap->a_aclp->acl_maxcnt = ACL_MAX_ENTRIES;
+	}
+	if (dflt)
+		return 0;
+	nb_inode_attr(ip, &a);
+	if (ap->a_aclp->acl_cnt == 0)
+		nb_acl_of_mode(ap->a_aclp, a.mode);
+	else
+		nb_acl_set_mode(ap->a_aclp, a.mode);
+	return 0;
+}
+
+int
+nb_vop_aclcheck(void *v)
+{
+	struct vop_aclcheck_args *ap = v;
+
+	if (ap->a_type != ACL_TYPE_ACCESS &&
+	    (ap->a_type != ACL_TYPE_DEFAULT || ap->a_vp->v_type != VDIR))
+		return EINVAL;
+	if (ap->a_aclp->acl_cnt > ACL_MAX_ENTRIES)
+		return EINVAL;
+	return acl_posix1e_check(ap->a_aclp);
+}
+
+/* Does the mode say all of it?  A list has at least these three entries. */
+static bool
+nb_acl_trivial(const struct acl *acl)
+{
+
+	return acl->acl_cnt == 3;
+}
+
+/*
+ * The list first, as in xfs_set_acl(): there may be no space for it, and then
+ * the mode has to stay.
+ */
+static int
+nb_acl_set_access(struct nb_node *n, struct acl *acl)
+{
+	struct nb_attr a;
+	int error;
+
+	if (nb_acl_trivial(acl))
+		error = nb_inode_set_acl(n->ip, false, NULL, 0);
+	else
+		error = nb_acl_write(n->ip, false, acl);
+	nb_acl_forget(n);
+	if (error)
+		return error;
+	nb_inode_attr(n->ip, &a);
+	a.mode = (a.mode & ALLPERMS & ACL_PRESERVE_MASK) |
+	    acl_posix1e_acl_to_mode(acl);
+	return nb_inode_setattr(n->ip, NB_SET_MODE, &a);
+}
+
+/* acl is NULL for no list, which only a default list can be. */
+static int
+nb_acl_set(struct vnode *vp, acl_type_t type, struct acl *acl)
+{
+	struct nb_node *n = VTONB(vp);
+
+	if (type == ACL_TYPE_ACCESS)
+		return nb_acl_set_access(n, acl);
+	return acl != NULL ? nb_acl_write(n->ip, true, acl) :
+	    nb_inode_set_acl(n->ip, true, NULL, 0);
+}
+
+int
+nb_vop_setacl(void *v)
+{
+	struct vop_setacl_args *ap = v;
+	struct vnode *vp = ap->a_vp;
+	kauth_cred_t old;
+	int error = 0;
+
+	if (ap->a_aclp != NULL)
+		error = VOP_ACLCHECK(vp, ap->a_type, ap->a_aclp, ap->a_cred);
+	else if (ap->a_type != ACL_TYPE_DEFAULT)
+		error = EINVAL;
+	else if (vp->v_type != VDIR)
+		error = ENOTDIR;
+	if (error)
+		return error;
+	if (nb_rdonly(vp))
+		return EROFS;
+	error = VOP_ACCESS(vp, VADMIN, ap->a_cred);
+	if (error)
+		return error;
+	old = nb_cred_enter(ap->a_cred);
+	error = nb_acl_set(vp, ap->a_type, ap->a_aclp);
+	nb_cred_exit(old);
 	return error;
 }

@@ -193,7 +193,10 @@ memory is short.
   here.  The mount option "nogrpid" gives them that of the process.
 * chmod(2) of a file with an ACL changes its entries as well, and new files
   inherit the default ACL of the directory.  XFS leaves both to its caller.
-  There is no `VOP_SETACL()`: lists are made with setextattr(8), or by Linux.
+* `VOP_SETACL()` follows `ufs/ufs/ufs_acl.c`, except that a list which says no
+  more than the mode is not kept, as on Linux.  The list goes to the disk
+  before the mode, in a transaction of its own, also as on Linux.  A crash
+  between them leaves the new list with the old mode.
 * Suspension keeps callers out, which is enough for an unmount or an update.
   It does not quiesce the log or stop XFS's own workers.
 * `fss(4)` snapshots do not work, and nothing refuses them: they copy old
