@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Part of guest-write-rc: a snapshot by fss(4) either stays as it was while
+# the file system changes, or is refused.
+
+(cd /dev && sh MAKEDEV fss0) || fail MAKEDEV
+sum() {
+	dd if=/dev/rfss0 bs=1m 2> /dev/null | cksum
+}
+
+for how in rw ro; do
+	mount_xfs -o $how $disk /mnt || fail "mount $how"
+	if fssconfig -c fss0 /mnt /var/shm/backing 2> /var/shm/err; then
+		echo "T $how: there is a snapshot"
+		before=$(sum)
+		mount_xfs -o update,rw $disk /mnt || fail "update"
+		dd if=/dev/zero of=/mnt/new bs=1m count=8 2> /dev/null
+		sync; fsync /mnt/new
+		[ "$before" = "$(sum)" ] || fail "$how: the snapshot changed"
+		fssconfig -u fss0 || fail "fssconfig -u"
+	else
+		echo "T $how: $(cat /var/shm/err)"
+		grep -q 'not supported' /var/shm/err || fail "$how: wrong error"
+	fi
+	rm -f /var/shm/backing
+	# The file system is not left suspended.
+	mount_xfs -o update,rw $disk /mnt || fail "$how: update after it"
+	echo $how > /mnt/after || fail "$how: write after it"
+	umount /mnt || fail "$how: umount after it"
+done
