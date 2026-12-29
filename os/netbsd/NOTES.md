@@ -199,12 +199,10 @@ memory is short.
   between them leaves the new list with the old mode.
 * Suspension keeps callers out, which is enough for an unmount or an update.
   It does not quiesce the log or stop XFS's own workers.
-* `fss(4)` snapshots are refused, by `nb_vfs_sync()`: `fss_create_snapshot()`
-  (`dev/fss.c`) suspends the file system and then syncs it, which nobody else
-  does except for the unmount.  They copy old blocks through `fscow_run()`
-  (`kern/vfs_trans.c`) from `spec_strategy()`, but `os_block.c` calls the
-  device's strategy function itself, so a snapshot changed with the file system.
-  To have them, it must run `fscow_run()` for writes, and the suspension must
+* `fss(4)` snapshots do not work, and nothing refuses them: they copy old
+  blocks through `fscow_run()` (`kern/vfs_trans.c`) from `spec_strategy()`,
+  but `os_block.c` calls the device's strategy function itself.  Before they
+  can be used, it must run `fscow_run()` for writes, and the suspension must
   call XFS's `freeze_fs`.
 
 ## 6. Block size and page size
