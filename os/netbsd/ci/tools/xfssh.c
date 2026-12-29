@@ -484,9 +484,12 @@ file_write(struct worker *w, const struct target *t, char **argv,
 	return error;
 }
 
-/* There was no space for a page of a mapping, or no reading of it. */
+/*
+ * There is no such page of a mapping (SIGBUS), or it cannot be had, for want
+ * of space for one (SIGSEGV).
+ */
 static void
-on_bus_error(int sig, siginfo_t *si, void *ctx)
+on_fault(int sig, siginfo_t *si, void *ctx)
 {
 	struct worker *w = pthread_getspecific(self);
 
@@ -875,14 +878,15 @@ dispatch(struct request *r)
 }
 
 static void
-catch_bus_errors(void)
+catch_faults(void)
 {
 	struct sigaction sa;
 
 	memset(&sa, 0, sizeof(sa));
-	sa.sa_sigaction = on_bus_error;
+	sa.sa_sigaction = on_fault;
 	sa.sa_flags = SA_SIGINFO;
-	if (sigaction(SIGBUS, &sa, NULL) == -1)
+	if (sigaction(SIGBUS, &sa, NULL) == -1 ||
+	    sigaction(SIGSEGV, &sa, NULL) == -1)
 		err(1, "sigaction");
 }
 
@@ -902,7 +906,7 @@ main(int argc, char **argv)
 	pattern_init();
 	if (pthread_key_create(&self, NULL) != 0)
 		errx(1, "pthread_key_create");
-	catch_bus_errors();
+	catch_faults();
 	while (fgets(line, MAXLINE, stdin) != NULL) {
 		r = parse(line);
 		if (r == NULL)
