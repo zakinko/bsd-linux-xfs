@@ -153,6 +153,12 @@ nb_window_get(struct nb_window *w, struct vnode *vp, off_t start, off_t end,
 	KASSERT(hi - w->start <= nb_span(vp));
 
 	error = nb_window_fill(w, start, end, hi, overwrite);
+#ifdef DEBUG
+	if (error)
+		printf("xfs: inode %ju: no pages for %jd to %jd of %jd: %d\n",
+		    (uintmax_t)VTONB(vp)->ino, (intmax_t)start, (intmax_t)end,
+		    (intmax_t)vp->v_size, error);
+#endif
 	if (error)
 		nb_window_drop(w);
 	else
@@ -524,10 +530,13 @@ int
 os_vn_invalidate(struct os_vnode *vn, int64_t start, int64_t end)
 {
 	struct vnode *vp = nb_vnode(vn);
-	const off_t last = nb_page_end(vp, end);
 	int64_t dstart, dend;
 	int error = 0;
+	off_t last;
 
+	if (start >= end)
+		return 0;
+	last = nb_page_end(vp, end);
 	start = trunc_page(start);
 	for (;;) {
 		dstart = start;
@@ -601,10 +610,12 @@ int
 os_vn_sync(struct os_vnode *vn, int64_t start, int64_t end)
 {
 	struct vnode *vp = nb_vnode(vn);
-	int error, werror;
+	int error = 0, werror;
 
-	error = nb_putpages(vp, trunc_page(start), nb_page_end(vp, end),
-	    PGO_CLEANIT | PGO_SYNCIO);
+	/* XFS may well ask for nothing, but wants to hear of old errors. */
+	if (start < end)
+		error = nb_putpages(vp, trunc_page(start),
+		    nb_page_end(vp, end), PGO_CLEANIT | PGO_SYNCIO);
 	werror = nb_error_take(vp);
 	return error != 0 ? error : werror;
 }

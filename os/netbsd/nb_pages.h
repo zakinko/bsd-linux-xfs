@@ -61,6 +61,7 @@ static inline off_t
 nb_page_end(const struct vnode *vp, int64_t end)
 {
 
+	KASSERT(end > 0);	/* 0 would mean all of it */
 	return end >= nb_file_vsize(vp->v_mount, INT64_MAX) ? 0 :
 	    round_page(end);
 }
