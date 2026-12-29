@@ -148,6 +148,7 @@ written, and refuses all else.  What it refuses stays dirty, as in LFS
 (`ufs/lfs/lfs_pages.c`), and the file goes to the queue of the thread
 "xfswrite" of the mount.  A page fault and write(2) write back themselves when
 memory is short.
+`vmstat -e` counts the pages that the page daemon wrote and left ("xfs").
 
 ## 4. Lock order
 
