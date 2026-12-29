@@ -77,10 +77,21 @@ rules() {
 	done
 }
 
+# How many pages the page daemon wrote and left; it must have had some work.
+daemon() {
+	awk '{ n[$4] += $5 }
+	    END { print "page daemon: wrote", n["wrote"] + 0, "left", \
+		n["left"] + 0; exit n["wrote"] + n["left"] == 0 }' daemon.log ||
+	    fail "memory was never short"
+}
+
+rm -f daemon.log
+touch daemon.log
 case $what in
 rules)	rules "$@";;
 *)	MODEL="--bsd" sh "$tests/rw.sh" obj t "$seed" "$rounds" "$what" "$@" ||
 	    bad=1
+	[ "$what" != chaos ] || daemon
 	;;
 esac
 [ $bad -eq 0 ] || cp console.log "console-$what.log"

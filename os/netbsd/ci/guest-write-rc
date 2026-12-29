@@ -46,7 +46,7 @@ shell)
 	mount_xfs $disk /mnt || fail mount
 	[ -z "$leave" ] || ballast "$leave"
 	conn 10.0.2.2 $port xfssh /mnt || fail xfssh
-	vmstat -s | grep -E 'pagedaemon|daemon|freetarg' | sed 's/^/T /'
+	vmstat -e | sed -n 's/^xfs page/T page/p'
 	umount /mnt || fail umount
 	;;
 recover)
