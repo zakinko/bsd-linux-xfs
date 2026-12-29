@@ -92,6 +92,12 @@ int	 vn_lookup(struct os_vnode *dir, const char *name, size_t len,
 /* Write to a mapping of the file. */
 int	 vn_store(struct os_vnode *, int64_t pos, const char *, size_t len);
 
+/*
+ * A place in the file that has space reserved and no data in memory for it, or
+ * -1.  There must be none between operations.
+ */
+int64_t	 vn_unbacked(struct os_vnode *);
+
 /* Forget all files that nobody uses, and their data with them. */
 void	 mnt_forget(struct os_mount *);
 

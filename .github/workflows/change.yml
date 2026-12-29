@@ -55,7 +55,7 @@ jobs:
         run: sudo timeout 600 sh os/user/tests/rw.sh obj-san t ${{ github.run_number }}000 5 run ${{ matrix.mkfs }}
       - name: Full
         if: always()
-        run: sudo timeout 600 sh os/user/tests/rw.sh obj-san t ${{ github.run_number }}100 3 full ${{ matrix.mkfs }}
+        run: sudo timeout 600 sh os/user/tests/rw.sh obj-san t ${{ github.run_number }}100 20 full ${{ matrix.mkfs }}
       - name: Chaos
         if: always()
         run: sudo timeout 600 sh os/user/tests/rw.sh obj-san t ${{ github.run_number }}200 3 chaos ${{ matrix.mkfs }}

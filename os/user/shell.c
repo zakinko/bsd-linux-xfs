@@ -474,6 +474,21 @@ file_close(struct os_vnode *vn, char **argv, struct answer *a)
 	return 0;
 }
 
+/* A look at a file after an operation on it. */
+static int
+look_after(struct os_vnode *vn, const char *what, int error)
+{
+	int64_t pos = vn_unbacked(vn);
+
+	if (pos < 0)
+		return error;
+	fprintf(stderr, "WARNING: inode %" PRIu64 " after %s = %d: space is "
+	    "reserved at %" PRId64 " of %" PRId64 ", and has no data\n",
+	    (uint64_t)vn->ip->i_ino, what, error, pos,
+	    (int64_t)i_size_read(vn->ip));
+	return ENOTRECOVERABLE;
+}
+
 /* clone from pos to pos len */
 static int
 do_clone(struct worker *w, char **argv, struct answer *a)
@@ -488,6 +503,7 @@ do_clone(struct worker *w, char **argv, struct answer *a)
 	if (error == 0) {
 		error = xport_clone(from->ip, num(argv[2]), to->ip,
 		    num(argv[4]), num(argv[5]));
+		error = look_after(to, "clone", error);
 		vn_put(to);
 	}
 	vn_put(from);
@@ -623,7 +639,7 @@ file_op(struct worker *w, const struct op *op, char **argv, struct answer *a)
 	error = open_path(w, argv[1], &vn);
 	if (error != 0)
 		return error;
-	error = op->file(vn, argv + 2, a);
+	error = look_after(vn, op->name, op->file(vn, argv + 2, a));
 	vn_put(vn);
 	return error;
 }

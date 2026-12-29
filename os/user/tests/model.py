@@ -185,7 +185,7 @@ class Thread:
     # Asking
 
     def ask(self, *args):
-        self.log.append(" ".join(str(a)[:80] for a in args))
+        self.log.append(" ".join(str(a)[-80:] for a in args))
         r = self.sh.ask(self.n, *args)
         self.log[-1] += " = %d %s" % (r[0], b" ".join(r[1]).decode())
         del self.log[:-40]

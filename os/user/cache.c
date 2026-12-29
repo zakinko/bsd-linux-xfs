@@ -434,6 +434,60 @@ os_vn_dirty(struct os_vnode *vn)
 }
 
 /*
+ * Space that was reserved for data has to have the data: only writing that
+ * back turns it into blocks.  Returns the place of the first that has none, or
+ * -1.
+ */
+
+/* With both locks of the file held; what is being written changes the map. */
+static bool
+is_reserved(struct inode *ip, int64_t pos, int64_t eof, struct iomap *map)
+{
+
+	return xport_read_map(ip, pos, eof - pos, map) == 0 &&
+	    map->type == IOMAP_DELALLOC;
+}
+
+static int64_t
+first_unbacked(struct os_vnode *vn)
+{
+	int64_t pos, next, start, end, eof = i_size_read(vn->ip);
+	struct iomap map;
+
+	for (pos = 0; pos < eof; pos = next) {
+		if (xport_read_map(vn->ip, pos, eof - pos, &map) != 0)
+			return -1;		/* it was shut down */
+		next = map.offset + map.length;
+		if (map.type != IOMAP_DELALLOC)
+			continue;
+		start = pos;
+		end = min(next, eof);
+		if (os_vn_next_dirty(vn, &start, &end) && start == pos)
+			next = end;
+		else if (is_reserved(vn->ip, pos, eof, &map))
+			return pos;
+		else
+			next = pos;		/* it was written just now */
+	}
+	return -1;
+}
+
+int64_t
+vn_unbacked(struct os_vnode *vn)
+{
+	int64_t pos;
+
+	if (!S_ISREG(vn->ip->i_mode))
+		return -1;
+	inode_lock_shared(vn->ip);
+	filemap_invalidate_lock(vn->ip->i_mapping);
+	pos = first_unbacked(vn);
+	filemap_invalidate_unlock(vn->ip->i_mapping);
+	inode_unlock_shared(vn->ip);
+	return pos;
+}
+
+/*
  * Write back
  */
 static void
@@ -605,7 +659,11 @@ cache_flusher(void *arg)
  * and leaves it to the flusher otherwise.
  */
 
-/* The lock is held, and released meanwhile. */
+/*
+ * The lock is held, and released meanwhile.  The page stays busy and dirty
+ * until it is known whether it will be written: somebody who wants all data on
+ * the disk must not take it for being on its way there.
+ */
 static void
 pager_write(struct page *p)
 {
@@ -614,22 +672,24 @@ pager_write(struct page *p)
 	struct xport_wb *wb = page_start(p);
 	int error;
 
+	p->busy = true;
+	p->dirty = true;
 	os_spin_exit(&m->lock);
-	/* Nobody waits for the file to go while a page is being written. */
 	os_user_set_reclaim(true);
 	error = xport_writeback_nowait(vn->ip, wb);
 	os_user_set_reclaim(false);
 	os_spin_enter(&m->lock);
+	p->busy = false;
+	os_cv_broadcast(&m->cv);
 	if (error == 0) {
+		p->dirty = false;
 		m->pager_wrote++;
-		return;		/* and p may be gone */
+		return;
 	}
 	p->writing = false;
-	p->dirty = true;
 	vn->flush = true;
 	m->pager_left++;
 	m->kick = true;
-	os_cv_broadcast(&m->cv);
 }
 
 /* Returns whether it got anywhere. */
