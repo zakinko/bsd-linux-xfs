@@ -626,6 +626,9 @@ class Thread:
             node.mtime = "%d.000000000" % value
         elif what != "atime":
             setattr(node, what, value)
+        # The chown(2) of NetBSD takes this bit away, from root as well.
+        if self.args.bsd and what == "uid":
+            node.mode &= ~stat.S_ISUID
 
     def op_setxattr(self, weight=8):
         path, node = self.pick_file("fdcbpsl")
